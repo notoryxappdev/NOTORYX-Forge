@@ -34,6 +34,8 @@ const CMD_SEND_LOGIN: u8 = 26;
 const CMD_SET_ADVERT_LATLON: u8 = 14;
 const CMD_REBOOT: u8 = 19;
 pub(crate) const CMD_DEVICE_QUERY: u8 = 22;
+const CMD_EXPORT_PRIVATE_KEY: u8 = 23;
+const CMD_IMPORT_PRIVATE_KEY: u8 = 24;
 const CMD_GET_CHANNEL: u8 = 31;
 const CMD_SET_CHANNEL: u8 = 32;
 const CMD_SET_DEVICE_PIN: u8 = 37;
@@ -51,6 +53,9 @@ const RESP_END_OF_CONTACTS: u8 = 4;
 const RESP_SENT: u8 = 6;
 const RESP_CONTACT_MSG: u8 = 7;
 const RESP_NO_MORE_MESSAGES: u8 = 10;
+const RESP_PRIVATE_KEY: u8 = 14;
+/// The firmware was built without that command.
+const RESP_DISABLED: u8 = 15;
 const RESP_CONTACT_MSG_V3: u8 = 16;
 const PUSH_MSG_WAITING: u8 = 0x83;
 const PUSH_LOGIN_SUCCESS: u8 = 0x85;
@@ -854,6 +859,83 @@ impl McSession {
         Ok(plan_changes(st, plan))
     }
 
+    /// The radio's own private key (hex), for a backup the user asked for. None
+    /// when the firmware won't give it out. Only over the cable; never logged.
+    pub fn export_key(&mut self) -> Result<Option<String>> {
+        let companion = self.state.as_ref().ok_or_else(|| anyhow!("Read the radio first"))?.kind == "companion";
+        let key = if companion {
+            let f = self.request(&[CMD_EXPORT_PRIVATE_KEY], &[RESP_PRIVATE_KEY, RESP_DISABLED, RESP_ERR], Duration::from_secs(4))?;
+            if f[0] != RESP_PRIVATE_KEY {
+                return Ok(None);
+            }
+            hex::encode(&f[1..])
+        } else {
+            reply_value(&self.cli("get prv.key")?).unwrap_or_default().to_ascii_lowercase()
+        };
+        Ok((key.len() == 128 && key.chars().all(|c| c.is_ascii_hexdigit())).then_some(key))
+    }
+
+    /// Replace the radio's identity with the one in a backup, restart it, and
+    /// read it again to prove it kept the key.
+    pub fn import_key(&mut self, private_key: &str, public_key: &str, log: Log) -> Result<McState> {
+        let companion = self.state.as_ref().ok_or_else(|| anyhow!("Read the radio first"))?.kind == "companion";
+        // Checked before anything is sent: a damaged key would become a new identity.
+        if !crate::identity::key_pair_ok("meshcore", private_key, public_key)? {
+            bail!("The private key in the backup doesn't belong to its public key, so it wasn't written");
+        }
+        let key = hex::decode(private_key.trim())?;
+        log("write", "Putting the radio's own identity back");
+        if companion {
+            let mut p = vec![CMD_IMPORT_PRIVATE_KEY];
+            p.extend_from_slice(&key);
+            let f = self.request(&p, &[RESP_OK, RESP_ERR, RESP_DISABLED], Duration::from_secs(6))?;
+            match f[0] {
+                RESP_OK => {}
+                RESP_DISABLED => bail!("This firmware doesn't accept an identity from a backup"),
+                _ => bail!("The radio refused the identity in the backup"),
+            }
+        } else {
+            let r = self.cli(&format!("set prv.key {}", hex::encode(&key)))?;
+            if !r.trim().starts_with("OK") {
+                bail!("The radio refused the identity in the backup");
+            }
+        }
+        // Give the radio a moment to finish saving to flash before it restarts.
+        std::thread::sleep(Duration::from_millis(1500));
+        self.restart(companion);
+        let until = Instant::now() + Duration::from_secs(60);
+        let after = loop {
+            std::thread::sleep(Duration::from_secs(2));
+            match self.read(log) {
+                Ok(st) => break st,
+                Err(e) if Instant::now() > until => return Err(e.context("The radio didn't come back after its identity was written")),
+                Err(_) => {
+                    self.close();
+                    self.companion = None;
+                }
+            }
+        };
+        if !after.public_key.eq_ignore_ascii_case(public_key.trim()) {
+            bail!("The radio restarted, but it doesn't have the identity from the backup");
+        }
+        log("verify", "The radio has its own identity back");
+        Ok(after)
+    }
+
+    /// Restart the radio and let go of it; the next read opens it again.
+    fn restart(&mut self, companion: bool) {
+        if companion {
+            let mut p = vec![CMD_REBOOT];
+            p.extend_from_slice(b"reboot");
+            let _ = self.send_frame(&p);
+        } else {
+            let _ = self.send_line("reboot");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        self.close();
+        self.companion = None;
+    }
+
     pub fn write(&mut self, plan: &McPlan, log: Log) -> Result<McWriteResult> {
         let before = self.state.clone().ok_or_else(|| anyhow!("Read the radio first"))?;
         let changes = plan_changes(&before, plan);
@@ -923,16 +1005,7 @@ impl McSession {
             // Give the radio a moment to finish saving to flash before it restarts.
             std::thread::sleep(Duration::from_millis(1500));
             log("write", "Restarting the radio so the new radio settings take effect");
-            if companion {
-                let mut p = vec![CMD_REBOOT];
-                p.extend_from_slice(b"reboot");
-                let _ = self.send_frame(&p);
-            } else {
-                let _ = self.send_line("reboot");
-            }
-            std::thread::sleep(Duration::from_millis(300));
-            self.close();
-            self.companion = None;
+            self.restart(companion);
         }
         let verified = mismatches.is_empty();
         Ok(McWriteResult { written, verified, mismatches, after: Some(after), restarted: restart && verified })
@@ -1524,5 +1597,140 @@ mod tests {
         let e = s.remote_write(&pk, &radio, &log).unwrap_err().to_string();
         assert!(e.contains("in person"), "{e}");
         assert_eq!(prefs.lock().unwrap()["radio"], "910.525,62.500,7,5");
+    }
+
+    /// A pretend radio that keeps its identity across restarts (each connection
+    /// is one boot). `companion` picks which firmware it answers as; `gives`
+    /// is whether the firmware hands out and takes private keys.
+    fn fake_identity_radio(companion: bool, gives: bool, private: &str, public: &str) -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<(String, String)>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let shared = std::sync::Arc::new(std::sync::Mutex::new((private.to_string(), public.to_string())));
+        let id = shared.clone();
+        // Public keys this pretend radio can "work out" from a private one.
+        let known: BTreeMap<String, String> = (1u8..4).map(|n| crate::identity::tests::meshcore_pair([n; 32])).collect();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut buf: Vec<u8> = Vec::new();
+                let mut b = [0u8; 512];
+                'boot: loop {
+                    let n = match c.read(&mut b) {
+                        Ok(n) if n > 0 => n,
+                        _ => break,
+                    };
+                    if !companion {
+                        for &ch in &b[..n] {
+                            let _ = c.write_all(&[ch]);
+                            if ch != b'\r' {
+                                buf.push(ch);
+                                continue;
+                            }
+                            let cmd = String::from_utf8_lossy(&buf).to_string();
+                            buf.clear();
+                            let mut k = id.lock().unwrap();
+                            let reply = match cmd.as_str() {
+                                "ver" => "v1.18.0-81dbae5 (Build: 15-Oct-2026)".to_string(),
+                                "board" => "Heltec V3".into(),
+                                "get role" => "> repeater".into(),
+                                "get name" => "> Ridge Rptr".into(),
+                                "get public.key" => format!("> {}", k.1.to_uppercase()),
+                                "get prv.key" if gives => format!("> {}", k.0.to_uppercase()),
+                                "reboot" => break 'boot,
+                                c if c.starts_with("set prv.key ") => {
+                                    let p = c[12..].to_string();
+                                    let public = known[&p].clone();
+                                    *k = (p, public.clone());
+                                    format!("OK, reboot to apply! New pubkey: {public}")
+                                }
+                                _ => "Unknown command".into(),
+                            };
+                            let _ = c.write_all(format!("\n  -> {reply}\r\n").as_bytes());
+                        }
+                        continue;
+                    }
+                    buf.extend_from_slice(&b[..n]);
+                    while buf.len() >= 3 && buf[0] == b'<' {
+                        let len = buf[1] as usize | (buf[2] as usize) << 8;
+                        if buf.len() < 3 + len {
+                            break;
+                        }
+                        let f: Vec<u8> = buf[3..3 + len].to_vec();
+                        buf.drain(..3 + len);
+                        let mut k = id.lock().unwrap();
+                        let out = match f[0] {
+                            CMD_DEVICE_QUERY => {
+                                let mut o = vec![RESP_DEVICE_INFO];
+                                o.resize(80, 0);
+                                o[1] = MIN_CLI_PROTOCOL;
+                                o
+                            }
+                            CMD_APP_START => {
+                                let mut o = vec![RESP_SELF_INFO, 1, 22, 22];
+                                o.extend(hex::decode(&k.1).unwrap());
+                                o.resize(58, 0);
+                                o
+                            }
+                            CMD_EXPORT_PRIVATE_KEY if gives => {
+                                let mut o = vec![RESP_PRIVATE_KEY];
+                                o.extend(hex::decode(&k.0).unwrap());
+                                o
+                            }
+                            CMD_IMPORT_PRIVATE_KEY if gives => {
+                                let p = hex::encode(&f[1..]);
+                                let public = known[&p].clone();
+                                *k = (p, public);
+                                vec![RESP_OK]
+                            }
+                            CMD_EXPORT_PRIVATE_KEY | CMD_IMPORT_PRIVATE_KEY => vec![RESP_DISABLED],
+                            CMD_REBOOT => break 'boot,
+                            _ => vec![RESP_ERR, 1],
+                        };
+                        let mut w = vec![b'>', out.len() as u8, 0];
+                        w.extend(out);
+                        let _ = c.write_all(&w);
+                    }
+                }
+            }
+        });
+        (addr, shared)
+    }
+
+    #[test]
+    fn backs_up_and_puts_back_an_identity() {
+        let (old_private, old_public) = crate::identity::tests::meshcore_pair([1; 32]);
+        let (new_private, new_public) = crate::identity::tests::meshcore_pair([2; 32]);
+        for companion in [true, false] {
+            let (addr, radio) = fake_identity_radio(companion, true, &old_private, &old_public);
+            let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
+            let said = std::sync::Mutex::new(String::new());
+            let log = |_: &str, m: &str| said.lock().unwrap().push_str(m);
+            assert_eq!(s.read(&log).unwrap().public_key, old_public);
+            let kept = s.export_key().unwrap().expect("the radio gives out its key");
+            assert_eq!(kept, old_private);
+
+            // A full install gives the radio a new identity; the backup puts the old one back.
+            *radio.lock().unwrap() = (new_private.clone(), new_public.clone());
+            assert_eq!(s.read(&log).unwrap().public_key, new_public);
+            assert_eq!(s.import_key(&kept, &old_public, &log).unwrap().public_key, old_public);
+            assert_eq!(*radio.lock().unwrap(), (old_private.clone(), old_public.clone()));
+
+            // A key that doesn't belong to the backup's public key never reaches the radio.
+            assert!(s.import_key(&new_private, &old_public, &log).is_err());
+            assert_eq!(radio.lock().unwrap().0, old_private);
+            assert!(!said.lock().unwrap().contains(&old_private[..16]), "keys never go into the log");
+        }
+    }
+
+    #[test]
+    fn says_when_the_firmware_keeps_its_key_to_itself() {
+        let (private, public) = crate::identity::tests::meshcore_pair([1; 32]);
+        for companion in [true, false] {
+            let (addr, _) = fake_identity_radio(companion, false, &private, &public);
+            let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
+            s.read(&|_, _| {}).unwrap();
+            assert_eq!(s.export_key().unwrap(), None);
+        }
     }
 }

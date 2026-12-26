@@ -18,6 +18,8 @@ Downloads: https://github.com/notoryxappdev/NOTORYX-Forge-Releases
 - **Team kits.** Give a whole team one kit: names (Tech1, Tech2, …), shared channels with fresh AES keys, and common radio settings. Forge writes and checks one radio at a time. Each radio keeps its own device keys; only channel keys are shared. Kits can be saved to a file and reused. Works for Meshtastic and MeshCore.
 - **Firmware ready offline.** Installers carry the official Meshtastic Beta and MeshCore release firmware for every supported board, with a checksum for every file. The same firmware pack can be imported from a USB stick.
 - **ESP32 flashing.** Update (keeps settings) or Full install over USB, with checksum, chip and flash-size checks before anything is written. nRF52 boards get a Copy to board button when they are in update mode.
+- **Back up, install and restore in one go.** For a radio on USB, Forge reads it, saves its identity (keys) and settings to a passphrase-locked file you choose, opens that file again to check it, installs the firmware, puts everything back, then reads the radio and lists what was restored and what wasn't. It won't install if the backup doesn't check out. If a radio won't give up its keys, Forge says so first and asks. If something fails part-way, the file is still there and **Restore from backup** finishes the job.
+- **Warns before keys are lost.** A full install, or a write that replaces a radio's keys, breaks direct messages for everyone who has the old key. Forge says so, offers a backup, and needs your OK to go on without one.
 - **Offline web flasher.** One HTML file that installs a firmware `.bin` you choose on an ESP32 board, from Chrome or Edge, with no internet. It has its own chip, flash-size and checksum checks. Tested against a simulated board only; not yet on real hardware.
 - **Several radios at once.** Each USB radio gets its own connection; switch between them from the top bar.
 - **Snapshots.** Every read and every write is saved on your computer, never uploaded.
@@ -44,7 +46,7 @@ Early test builds. Checked on real hardware over USB:
 - **Heltec V3 (ESP32-S3):** Full install and Update of Meshtastic from the app, and firmware for a bigger board refused with nothing written.
 - **MeshCore companion 1.18.0 on a Heltec V3:** reading every setting and channel, writing and reading back, a MeshCore team kit, and restoring the original settings.
 
-Not yet checked: Bluetooth pairing, MeshCore repeater and room-server firmware on a radio, Wi-Fi/TCP radios, UF2 flashing from the app, other ESP32 chips, the offline web flasher, and every platform's installer on real machines.
+Not yet checked: backing up, installing and restoring in one go, and restoring a radio's identity from a backup (both tested against simulated radios only), Bluetooth pairing, MeshCore repeater and room-server firmware on a radio, Wi-Fi/TCP radios, UF2 flashing from the app, other ESP32 chips, the offline web flasher, and every platform's installer on real machines.
 
 ## Building
 

@@ -24,6 +24,7 @@ prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 serialport = "4"
 sha2 = "0.10"
+curve25519-dalek = "4"
 hex = "0.4"
 base64 = "0.22"
 rand = "0.8"

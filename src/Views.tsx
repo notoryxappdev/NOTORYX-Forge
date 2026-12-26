@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
 import type { BleRadio, FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
 import { EspFlashSheet } from "./Flash";
+import { KeyLossGuard } from "./SafeFlash";
 import { ConnectTips } from "./TipViews";
 import { isConnectTrouble } from "./tips";
 import { meshcorePowerNote } from "./fwNotes";
@@ -180,6 +181,8 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
   const [sys, setSys] = useState<"meshtastic" | "meshcore">("meshtastic");
   const [drives, setDrives] = useState<Uf2Drive[]>([]);
   const [msg, setMsg] = useState("");
+  const [copy, setCopy] = useState<{ file: string; sha: string; name: string; note?: string | null } | null>(null);
+  const [copyOk, setCopyOk] = useState(false);
   const [esp, setEsp] = useState<FirmwareTarget | null>(null);
   const load = () => api.firmwarePacks().then(setPacks).catch(() => setPacks([]));
   useEffect(() => { load(); }, []);
@@ -260,7 +263,7 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>
                   <td>{uf2 ? <button className="btn small" disabled={!inApp || drives.length === 0}
                     title={drives.length ? `Copy to ${drives[0].name}` : "Put the board in update mode first (double-tap reset). Forge checks every few seconds."}
-                    onClick={() => flash(uf2.file, uf2.sha256, note)}>Copy to board</button>
+                    onClick={() => { setCopyOk(false); setCopy({ file: uf2.file, sha: uf2.sha256, name: t.name ?? t.board, note }); }}>Copy to board</button>
                     : isEsp(t) && NO_ESP_FLASH.includes(t.board.toLowerCase()) ? <span className="pill">Not supported in Forge</span>
                     : isEsp(t) ? <button className="btn small" disabled={!pack} onClick={() => setEsp(t)}>Install over USB…</button>
                     : <span className="pill">Use the board maker's tool</span>}</td>
@@ -269,6 +272,20 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
             })}
           </tbody>
         </table>
+      )}
+      {copy && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="uf2-h" onKeyDown={(e) => e.key === "Escape" && setCopy(null)}>
+          <div className="modal">
+            <h2 id="uf2-h">Copy {sys === "meshtastic" ? "Meshtastic" : "MeshCore"} to {copy.name}?</h2>
+            <p className="sub" style={{ margin: 0 }}>A board that already runs {sys === "meshtastic" ? "Meshtastic" : "MeshCore"} normally keeps its identity and settings.</p>
+            <KeyLossGuard why={`A board that runs ${sys === "meshtastic" ? "MeshCore" : "Meshtastic"} now can lose its identity and settings.`} ok={copyOk} setOk={setCopyOk}
+              cantBackup="Forge can't read a board in update mode. To back it up first, press its reset button once, open it on the Radios tab, then choose Back up." />
+            <div className="row">
+              <button className="btn" onClick={() => setCopy(null)}>Cancel</button>
+              <button className="btn hot" disabled={!copyOk} onClick={() => { const c = copy; setCopy(null); flash(c.file, c.sha, c.note); }}>Copy to board</button>
+            </div>
+          </div>
+        </div>
       )}
       {esp && pack && <EspFlashSheet pack={pack} system={sys} target={esp} onClose={() => setEsp(null)} />}
       {system && <p className="sub" style={{ marginTop: 14 }}>{system.system === "meshtastic" ? "Meshtastic firmware is GPL-3.0." : "MeshCore firmware is MIT."} Source code for these exact versions is listed in the pack's LICENSES/SOURCE.md. Forge isn't made by or affiliated with Meshtastic or MeshCore.</p>}

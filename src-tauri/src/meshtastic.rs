@@ -681,6 +681,20 @@ impl Session {
         Ok(plan_changes(&r.state, plan))
     }
 
+    /// Parts of the last read that hold settings newer than Forge knows. A write
+    /// carries them over, but a backup file can't.
+    pub fn unknown_sections(&self) -> Vec<String> {
+        let r = &self.raw;
+        let mut out: Vec<String> = r.owner.iter().filter(|m| proto::has_unknown(m)).map(|_| "owner".into()).collect();
+        let named = |what: &str, m: &BTreeMap<String, DynamicMessage>| -> Vec<String> {
+            m.iter().filter(|(k, v)| !READ_ONLY_SECTIONS.contains(&k.as_str()) && proto::has_unknown(v)).map(|(k, _)| format!("{what}.{k}")).collect()
+        };
+        out.extend(named("config", &r.config));
+        out.extend(named("module_config", &r.module_config));
+        out.extend(r.channels.iter().filter(|(_, v)| proto::has_unknown(v)).map(|(i, _)| format!("channel[{i}]")));
+        out
+    }
+
     /// The radio's own public key, which other radios add as an admin key.
     pub fn public_key(&self) -> Option<String> {
         self.state.as_ref().and_then(|s| s.config.get("security")).and_then(|v| v.get("public_key")).and_then(Value::as_str).map(str::to_string)

@@ -20,6 +20,9 @@ import { doctorMc, doctorMt } from "./doctor";
 import { DoctorCard } from "./DoctorCard";
 import { FleetView } from "./FleetView";
 import { RemoteAdminCard } from "./Remote";
+import { BackupSheet, KeyLossGuard, RestoreSheet, SafeFlashSheet } from "./SafeFlash";
+import { pendingRestore, setPendingRestore } from "./guidedFlash";
+import { keysReplaced } from "./keyGuard";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
@@ -48,6 +51,14 @@ export default function App() {
   const [review, setReview] = useState<{ changes: Change[]; result?: WriteResult; error?: string; writing?: boolean } | null>(null);
   const fw = useFirmware();
   const [updating, setUpdating] = useState<UpdateItem[] | null>(null);
+  // Backups, restores and the guided flash.
+  const [safe, setSafe] = useState<UpdateItem | null>(null);
+  const [backingUp, setBackingUp] = useState<{ system: "meshtastic" | "meshcore"; id: string } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [owed, setOwed] = useState(pendingRestore);
+  const flashing = useRef(false);
+  const [keyOk, setKeyOk] = useState(false);
+  const [keySaved, setKeySaved] = useState("");
   const [picked, setPicked] = useState(0);
   const [notice, setNotice] = useState("");
 
@@ -64,6 +75,7 @@ export default function App() {
     let gone = false;
     Promise.all([import("@tauri-apps/api/window"), import("@tauri-apps/plugin-dialog")]).then(([w, d]) =>
       w.getCurrentWindow().onCloseRequested(async (e) => {
+        if (flashing.current && !(await d.ask("Forge is installing firmware or restoring a radio. Quitting now can leave the radio without its settings.", { title: "Quit NOTORYX Forge?", kind: "warning", okLabel: "Quit", cancelLabel: "Wait" }))) { e.preventDefault(); return; }
         const n = unsaved.current;
         if (n && !(await d.ask(`${n} change${n === 1 ? " hasn't" : "s haven't"} been written to the radio${n === 1 ? "" : "s"}. Quit anyway and lose ${n === 1 ? "it" : "them"}?`, { title: "Quit NOTORYX Forge?", kind: "warning", okLabel: "Quit", cancelLabel: "Keep editing" }))) e.preventDefault();
       })).then((un) => { if (gone) un(); else stop = un; }).catch(() => {});
@@ -138,6 +150,7 @@ export default function App() {
   const openReview = async () => {
     if (!radio) return;
     const plan = planFor(radio.read, radio.draft);
+    setKeyOk(false); setKeySaved("");
     try { setReview({ changes: await api.changes(radio.id, plan) }); }
     catch (e) { setReview({ changes: pending, error: String(e) }); }
   };
@@ -179,6 +192,14 @@ export default function App() {
     if (it.system === "meshcore") mc.adopt(it.id, st as McState);
     else { const s2 = st as RadioState; setRadios((rs) => [...rs.filter((r) => r.id !== it.id), { id: it.id, read: s2, draft: draftOf(s2) }]); setCur((c) => c || it.id); }
   };
+  /** Show a radio as it is after a restore. */
+  const adoptState = (system: "meshtastic" | "meshcore", id: string, st: RadioState | McState) => {
+    if (system === "meshcore") mc.adopt(id, st as McState);
+    else { const s2 = st as RadioState; setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: s2, draft: draftOf(s2) }]); setCur((c) => c || id); }
+  };
+  const safeOne = (id: string) => setSafe(updateItems.find((i) => i.id === id) ?? null);
+  const editsOn = (id: string) => { const r = radios.find((x) => x.id === id), m = mc.radios.find((x) => x.id === id); return r ? listChanges(r.read, r.draft).length : m ? mcChanges(m.read, m.draft).length : 0; };
+  const keyRisk = review && radio && !review.result ? keysReplaced(radio.read, planFor(radio.read, radio.draft)) : null;
   /** Open every likely radio on USB, as Meshtastic or else MeshCore. */
   const openEverything = async () => {
     setOpening(true); setError("");
@@ -327,6 +348,9 @@ export default function App() {
       </div>
 
       <NewFirmwareBanner fw={fw} updatable={due.length} onUpdateAll={() => setUpdating(due)} />
+      {owed && !safe && <div className="fwstrip"><span><b>{owed.name}</b> hasn't been restored since its firmware was installed. Its backup is at <span className="mono">{owed.path}</span></span>
+        <button className="btn small hot" onClick={() => setRestoring(true)}>Restore from backup…</button>
+        <button className="btn small" onClick={() => { setPendingRestore(null); setOwed(null); }}>Dismiss</button></div>}
       {notice && tab === "program" && <div className="fwstrip ok"><span>{notice}</span><button className="btn small" onClick={() => setNotice("")}>OK</button></div>}
       {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView system={system} onConnect={connect} busy={isMc ? mc.busy : busy} error={isMc ? mc.error : error}
           open={Object.fromEntries([...radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]), ...mc.radios.map((r) => [r.id, `${r.read.settings.name || r.read.node_id} (MeshCore)`])])}
@@ -335,7 +359,8 @@ export default function App() {
       {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={<>
         <DoctorCard findings={mcFindings} onFix={(f) => { const r = mc.radio!; const d = { ...r.draft, settings: { ...r.draft.settings }, channels: r.draft.channels.map((c) => ({ ...c })) }; f.fix?.apply(d); mc.setDraft(r.id, d); }} />
         <CopyToRadio system="meshcore" others={openRadios.filter((o) => o.system === "meshcore" && o.id !== mc.radio!.id)} onCopy={(to) => copyMc(mc.radio!.read, to, `Settings from ${mc.radio!.read.settings.name || mc.radio!.read.node_id} copied in.`)} />
-        {fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />}
+        {fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onSafe={() => safeOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />}
+        {!mc.radio.read.via && <button className="btn small" style={{ marginTop: 8 }} onClick={() => setBackingUp({ system: "meshcore", id: mc.radio!.id })}>Back up…</button>}
       </>} />}
       {tab === "program" && isMc && !mc.radio && <div className="main" style={{ gridTemplateColumns: "1fr" }}><div className="page"><p className="sub">No MeshCore radio is open. Open one on the Radios tab.</p></div></div>}
       {tab === "team" && !isMc && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
@@ -348,6 +373,13 @@ export default function App() {
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
         {error && <div className="page" style={{ paddingTop: 8, paddingBottom: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div>{isConnectTrouble(error) && <ConnectTips open />}</div>}
+        <div className="page" style={{ paddingBottom: 0 }}><div className="card">
+          <div className="lbl">Restore</div>
+          <div className="row" style={{ justifyContent: "flex-start", alignItems: "center", marginTop: 8 }}>
+            <button className="btn" onClick={() => setRestoring(true)}>Restore from backup…</button>
+            <span className="sub" style={{ flex: 1 }}>Puts a radio's identity and settings back from a backup file. To make one, open the radio and choose Back up.</span>
+          </div>
+        </div></div>
         <FirmwareView key={fw.pack?.manifest.id} mine={updateItems.map((i) => ({ system: i.system, board: i.match.target.board, variant: i.match.target.variant, name: i.name }))} />
       </div>}
       {tab === "program" && !isMc && radio && schema && (
@@ -366,8 +398,9 @@ export default function App() {
                 <span>Channels</span><span>{radio.read.channels.filter((c) => c.role !== "DISABLED").length} of {radio.read.channels.length}</span>
               </div>
               <CopyToRadio system="meshtastic" others={openRadios.filter((o) => o.system === "meshtastic" && o.id !== radio.id)} onCopy={(to, wifi) => copyMt(radio.read, to, wifi, `Settings from ${String(owner.long_name || radio.read.node_id)} copied in.`)} />
-              {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
+              {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onSafe={() => safeOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
               <div className="row" style={{ flexWrap: "wrap", justifyContent: "flex-start" }}>
+                {!radio.read.via && <button className="btn small" onClick={() => setBackingUp({ system: "meshtastic", id: radio.id })} title="Save this radio's identity and settings to a locked file">Back up…</button>}
                 <button className="btn small" onClick={saveTemplate} disabled={!inApp} title="Save these settings without names, keys or passwords, to share or reuse">Save as template…</button>
                 <button className="btn small" onClick={useTemplate} disabled={!inApp} title="Lay a saved template over this radio; you review before writing">Apply template…</button>
                 <button className="btn small" onClick={() => close(radio.id)}>Close radio</button>
@@ -414,6 +447,9 @@ export default function App() {
 
       {mcReview && isMc && mc.radio && <McReview mc={mc} onClose={() => setMcReview(false)} />}
       {updating && fw.pack && <UpdateSheet pack={fw.pack} items={updating} onClosed={closedForUpdate} onReopened={reopenedAfterUpdate} onClose={() => setUpdating(null)} />}
+      {safe && fw.pack && <SafeFlashSheet item={safe} pack={fw.pack} edits={editsOn(safe.id)} onRunning={(on) => { flashing.current = on; }} onClosed={() => closedForUpdate(safe)}
+        onReopened={(id, st) => adoptState(safe.system, id, st)} onRestoreFile={() => { setSafe(null); setOwed(pendingRestore()); setRestoring(true); }} onClose={() => { setSafe(null); setOwed(pendingRestore()); }} />}
+      {restoring && <RestoreSheet radios={openRadios} pending={owed} onRunning={(on) => { flashing.current = on; }} onRestored={adoptState} onClose={() => { setRestoring(false); setOwed(pendingRestore()); }} />}
       {review && radio && (
         <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="rv-h" onKeyDown={(e) => e.key === "Escape" && !review.writing && setReview(null)}>
           <div className="modal">
@@ -433,15 +469,18 @@ export default function App() {
                 <div className={review.result.verified ? "good" : "poor"}><span className="lbl">Result</span><b>{review.result.verified ? "Matches" : "Check"}</b></div>
               </div>
             )}
+            {keyRisk && <KeyLossGuard why={keyRisk} savedTo={keySaved || undefined} onBackup={radio.read.via ? undefined : () => setBackingUp({ system: "meshtastic", id: radio.id })}
+              cantBackup={radio.read.via ? "A radio reached over the mesh can't be backed up from here. Connect it by USB to back it up first." : undefined} ok={keyOk} setOk={setKeyOk} disabled={review.writing} />}
             {review.error && <div className="errbox" style={{ marginTop: 10 }}>{review.error}</div>}
             <div className="row">
               {!review.result && <button className="btn" disabled={review.writing} onClick={() => setReview(null)}>Cancel</button>}
-              {!review.result && <button className="btn hot" disabled={review.writing || !review.changes.length} onClick={doWrite}>{review.writing ? "Writing and reading back…" : "Write and verify"}</button>}
+              {!review.result && <button className="btn hot" disabled={review.writing || !review.changes.length || (!!keyRisk && !keyOk && !keySaved)} onClick={doWrite}>{review.writing ? "Writing and reading back…" : "Write and verify"}</button>}
               {review.result && <button className="btn" onClick={() => setReview(null)}>Close</button>}
             </div>
           </div>
         </div>
       )}
+      {backingUp && <BackupSheet system={backingUp.system} id={backingUp.id} onDone={(path, held) => { if (held) setKeySaved(path); }} onClose={() => setBackingUp(null)} />}
     </div>
   );
 }

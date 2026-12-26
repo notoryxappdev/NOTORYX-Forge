@@ -42,7 +42,7 @@ export const api = {
     inApp ? invoke("esp_plan", { system, target, platform, mode }) : demo.espPlan(system, target, platform, mode),
   espIdentify: (port: string): Promise<EspResult> => (inApp ? invoke("esp_identify", { port }) : demo.espIdentify(port)),
   espFlash: (packRoot: string, port: string, system: string, target: FirmwareTarget, platform: string, mode: EspMode): Promise<EspResult> =>
-    inApp ? invoke("esp_flash", { packRoot, port, system, target, platform, mode }) : demo.espFlash(mode),
+    inApp ? invoke("esp_flash", { packRoot, port, system, target, platform, mode }) : demo.espFlash(mode, port),
   bleScan: (secs = 5): Promise<BleRadio[]> => (inApp ? invoke("ble_scan", { secs }) : demo.bleScan()),
   mcConnect: (target: Target): Promise<{ id: string; state: McState }> => (inApp ? invoke("mc_connect", { target }) : demo.mcConnect(target)),
   mcRead: (id: string): Promise<McState> => (inApp ? invoke("mc_read", { id }) : demo.mcRead(id)),
@@ -63,6 +63,15 @@ export const api = {
   firmwareDownload: (latest: Latest): Promise<string> => (inApp ? invoke("firmware_download", { latest }) : demo.firmwareDownload(latest)),
   firmwareUpdate: (id: string, system: string, packRoot: string, board: string, variant: string | null): Promise<UpdateStarted> =>
     inApp ? invoke("firmware_update", { id, system, packRoot, board, variant }) : demo.firmwareUpdate(id, system, board),
+  /** Backup files are always locked before they get here. */
+  backupSave: (path: string, text: string): Promise<void> => (inApp ? invoke("backup_save", { path, text }) : demo.backupSave(path, text)),
+  backupLoad: (path: string): Promise<string> => (inApp ? invoke("backup_load", { path }) : demo.backupLoad(path)),
+  keyPairOk: (system: string, privateKey: string, publicKey: string): Promise<boolean> =>
+    inApp ? invoke("key_pair_ok", { system, privateKey, publicKey }) : Promise.resolve(true),
+  unknownSections: (id: string): Promise<string[]> => (inApp ? invoke("unknown_sections", { id }) : Promise.resolve([])),
+  mcExportKey: (id: string): Promise<string | null> => (inApp ? invoke("mc_export_key", { id }) : demo.mcExportKey(id)),
+  mcImportKey: (id: string, privateKey: string, publicKey: string): Promise<McState> =>
+    inApp ? invoke("mc_import_key", { id, privateKey, publicKey }) : demo.mcImportKey(id, privateKey, publicKey),
   kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };
 
@@ -72,6 +81,24 @@ export async function pickKitSave(name: string): Promise<string | null> {
   const { save } = await import("@tauri-apps/plugin-dialog");
   const r = await save({ defaultPath: `${name.replace(/[^\w .-]+/g, "").trim() || "Team kit"}.forgekit`, filters: [{ name: "Forge kit", extensions: ["forgekit"] }] });
   return r ?? null;
+}
+
+/** Ask where to save a radio's backup. */
+export async function pickBackupSave(name: string): Promise<string | null> {
+  const file = `${name.replace(/[^\w .-]+/g, "").trim() || "Radio"} ${new Date().toISOString().slice(0, 10)}.forgebackup`;
+  if (!inApp) return `/demo/${file}`;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const r = await save({ defaultPath: file, filters: [{ name: "Forge backup", extensions: ["forgebackup"] }] });
+  if (typeof r !== "string") return null;
+  return r.endsWith(".forgebackup") ? r : `${r}.forgebackup`;
+}
+
+/** Ask which radio backup to open. */
+export async function pickBackupOpen(): Promise<string | null> {
+  if (!inApp) return demo.lastBackup();
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ multiple: false, filters: [{ name: "Forge backup", extensions: ["forgebackup"] }] });
+  return typeof r === "string" ? r : null;
 }
 
 /** Ask which kit file to open. */

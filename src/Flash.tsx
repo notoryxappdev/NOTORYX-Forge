@@ -1,6 +1,7 @@
 // Flash an ESP32 board over USB, with the board's own layout from the pack.
 import { useEffect, useState } from "react";
 import { api, onFlash } from "./api";
+import { BackupSheet, KeyLossGuard } from "./SafeFlash";
 import { ConnectTips } from "./TipViews";
 import { isConnectTrouble } from "./tips";
 import type { EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, Pack, PortInfo } from "./types";
@@ -29,6 +30,8 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
   const [prog, setProg] = useState<EspProgress | null>(null);
   const [done, setDone] = useState<EspResult | null>(null);
   const [error, setError] = useState("");
+  const [backingUp, setBackingUp] = useState(false);
+  const [saved, setSaved] = useState<{ path: string; held: boolean } | null>(null);
   const platform = target.platform ?? "";
   const name = target.name ?? target.board;
 
@@ -44,11 +47,11 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
     setPlan(null); setPlanErr(""); setOk(false);
     api.espPlan(system, target, platform, mode).then(setPlan).catch((e) => setPlanErr(String(e)));
   }, [system, target, platform, mode]);
-  useEffect(() => { setBoard(null); setError(""); setDone(null); }, [port]);
+  useEffect(() => { setBoard(null); setError(""); setDone(null); setSaved(null); setOk(false); }, [port]);
 
   const chipWrong = !!(board && plan?.chip && board.chip !== plan.chip);
   const tooSmall = !!(board && plan && plan.needs_flash > board.flash_bytes);
-  const canFlash = !!plan && !!port && !busy && !chipWrong && !tooSmall && (mode === "update" || ok);
+  const canFlash = !!plan && !!port && !busy && !chipWrong && !tooSmall && (mode === "update" || ok || !!saved?.held);
 
   const check = () => {
     setBusy("check"); setError("");
@@ -60,7 +63,7 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
   };
   const pct = prog && prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
 
-  return (
+  return (<>
     <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="esp-h" onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}>
       <div className="modal" style={{ width: "min(620px, 100%)" }}>
         <h2 id="esp-h">Install {system === "meshtastic" ? "Meshtastic" : "MeshCore"} on a {name}</h2>
@@ -106,10 +109,9 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
         </div>
 
         {mode === "full" && (
-          <label className="tick" style={{ marginTop: 12, alignItems: "flex-start" }}>
-            <input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} disabled={!!busy} />
-            I understand everything on this board is erased: settings, channel keys, its own device keys and node list. Read and save its settings first if you need them.
-          </label>
+          <KeyLossGuard why="A full install erases everything on this board: its identity, settings, channel keys and node list." disabled={!!busy || !!done}
+            savedTo={saved?.held ? saved.path : undefined} onBackup={port && !saved ? () => setBackingUp(true) : undefined} ok={ok} setOk={setOk}
+            cantBackup={saved && !saved.held ? `Its settings are saved at ${saved.path}, but its identity couldn't be.` : undefined} />
         )}
 
         {prog && busy === "flash" && (
@@ -118,7 +120,7 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
             <div className="bar-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div className="bar-fill" style={{ width: `${prog.stage === "writing" ? pct : prog.stage === "checking" || prog.stage === "restarting" ? 100 : 0}%` }} /></div>
           </div>
         )}
-        {done && <div className="banner ok" style={{ marginTop: 12 }}>✓ Done. {done.written} part{done.written === 1 ? "" : "s"} written and checked on the {done.chip}. The board is restarting into the new firmware{system === "meshtastic" && mode === "full" ? "; give it about 30 seconds, then open it on the Radios tab" : ""}.</div>}
+        {done && <div className="banner ok" style={{ marginTop: 12 }}>✓ Done. {done.written} part{done.written === 1 ? "" : "s"} written and checked on the {done.chip}. The board is restarting into the new firmware{system === "meshtastic" && mode === "full" ? "; give it about 30 seconds, then open it on the Radios tab" : ""}.{saved && mode === "full" ? " To put its identity and settings back, open it, then choose Restore from backup on the Firmware tab." : ""}</div>}
         {error && <div className="errbox" style={{ marginTop: 12 }}>{error}</div>}
         {isConnectTrouble(error) && <ConnectTips open />}
 
@@ -128,5 +130,6 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
         </div>
       </div>
     </div>
-  );
+    {backingUp && <BackupSheet system={system} port={port} onDone={(path, held) => setSaved({ path, held })} onClose={() => setBackingUp(false)} />}
+  </>);
 }
