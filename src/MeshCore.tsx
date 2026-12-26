@@ -168,7 +168,7 @@ export function McProgram({ mc, firmware }: { mc: MeshCoreApi; firmware?: ReactN
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
             {problems.length ? problems.map((p) => <div key={p} className="check bad"><i>!</i>{p}</div>)
               : <div className="check"><i>✓</i>Every value within the radio's limits</div>}
-            <div className="check"><i>✓</i>The radio's own private key is never read or written</div>
+            <div className="check"><i>✓</i>The radio's own private key is left alone; it's only read for a backup you ask for</div>
             <div className="check"><i>✓</i>Read back after writing{pending.some((c) => c.path === labelOf("radio")) ? "; the radio restarts so new radio settings take effect" : ""}</div>
           </div>
         </div>

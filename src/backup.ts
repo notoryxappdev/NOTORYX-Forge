@@ -1,7 +1,7 @@
 // Backups of a whole radio: its identity (keys) and every setting, in one
 // passphrase-locked file, and putting them back. Everything that touches a
 // radio goes through `RadioIo`, so it's tested against pretend radios in
-// safeFlash.test.ts.
+// guidedFlash.test.ts.
 import { changes as mtDiff, clone, isSecretPath, planFor } from "./model";
 import { draftOfMc, labelOf, mcChanges, planForMc, type McDraft, type McPlan, type McState, type McWriteResult } from "./mc";
 import { isSealed, seal, unseal } from "./share";

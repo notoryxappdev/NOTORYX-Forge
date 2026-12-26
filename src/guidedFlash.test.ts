@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { notInBackup, openBackup, parseBackup, restoreBackup, takeBackup } from "./backup";
 import { clone } from "./model";
 import type { McPlan, McState } from "./mc";
-import { canErase, detect, flashAgain, newJob, run, type FlashIo, type Job, type Step } from "./safeFlash";
+import { canErase, detect, flashAgain, newJob, run, type FlashIo, type Job, type Step } from "./guidedFlash";
 import type { Obj, Plan, RadioState } from "./types";
 import type { UpdateMatch } from "./updates";
 

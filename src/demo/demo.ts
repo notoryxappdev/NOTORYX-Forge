@@ -104,7 +104,10 @@ export async function write(id: string, plan: Plan): Promise<WriteResult> {
   log(id, "verify", `Read back ${ch.length} of ${ch.length} changes — matches`);
   return { written: ch.length, acked: ch.length + 2, verified: true, mismatches: [], after: clone(st) };
 }
-export const disconnect = async (id: string) => { if (!id.includes(" via ")) radios.delete(id); };
+export const disconnect = async (id: string) => {
+  const st = radios.get(id);
+  if (st && !id.includes(" via ")) { restarting.set(id, st); radios.delete(id); }
+};
 export async function remoteOpen(via: string, node: string) {
   const hex = node.trim().replace(/^!/, "").toLowerCase();
   if (!/^[0-9a-f]{8}$/.test(hex)) throw new Error(`"${node.trim()}" isn't a node id. It looks like !1a2b3c4d.`);
@@ -184,7 +187,7 @@ export async function espPlan(system: string, t: FirmwareTarget, platform: strin
   return { chip: platform, erase: mode === "full", steps, needs_flash: Math.max(...steps.map((s) => s.addr + s.size)) };
 }
 export const espIdentify = async (_port: string): Promise<EspResult> => { await wait(900); return { chip: "esp32s3", flash_bytes: 8 << 20, mac: "aa:bb:cc:00:11:22", written: 0 }; };
-export async function espFlash(mode: EspMode): Promise<EspResult> {
+export async function espFlash(mode: EspMode, port?: string): Promise<EspResult> {
   const emit = (p: EspProgress) => flashListeners.forEach((f) => f(p));
   const steps = mode === "full" ? 2 : 1;
   emit({ stage: "connecting", step: 0, steps, done: 0, total: 0 });
@@ -196,6 +199,16 @@ export async function espFlash(mode: EspMode): Promise<EspResult> {
   }
   emit({ stage: "restarting", step: steps, steps, done: 0, total: 0 });
   await wait(400);
+  // The radio that was on this port comes back with the new firmware, and after a full install with nothing else.
+  const mt = port && restarting.get(port), mc = port && mcRestarting.get(port);
+  if (mt) {
+    if (mode === "full") { const blank = sample(port, 0); restarting.set(port, { ...blank, node_id: mt.node_id, node_num: mt.node_num, owner: { ...blank.owner, long_name: "Meshtastic", short_name: "NEW" } }); }
+    restarting.get(port)!.metadata = { ...mt.metadata, firmware_version: demoMt };
+  }
+  if (mc) {
+    if (mode === "full") { const key = "feedbeef" + "0".repeat(56); mcRestarting.set(port, { ...mcSample(0), node_id: "feedbeef", public_key: key, settings: { ...mcSample(0).settings, name: "FEEDBEEF" } }); }
+    mcRestarting.get(port)!.firmware = `v${demoMc}-d3m0000`;
+  }
   return { chip: "esp32s3", flash_bytes: 8 << 20, mac: "aa:bb:cc:00:11:22", written: steps };
 }
 
@@ -237,7 +250,23 @@ export async function mcWrite(id: string, plan: McPlan): Promise<McWriteResult> 
   log(id, "verify", `Read back ${n} of ${n} changes — matches`);
   return { written: n, verified: true, mismatches: [], after: clone(st), restarted: "radio" in plan.settings };
 }
-export const mcDisconnect = async (id: string) => { if (!id.includes(" via ")) mcRadios.delete(id); };
+export const mcDisconnect = async (id: string) => {
+  const st = mcRadios.get(id);
+  if (st && !id.includes(" via ")) { mcRestarting.set(id, st); mcRadios.delete(id); }
+};
+// Backups in the demo stay in memory, and the demo MeshCore radio has a made-up key.
+const backups = new Map<string, string>();
+export const backupSave = async (path: string, text: string) => { await wait(300); backups.set(path, text); };
+export const backupLoad = async (path: string) => { const t = backups.get(path); if (!t) throw new Error("The demo has no backup there"); return t; };
+export const lastBackup = () => [...backups.keys()].pop() ?? null;
+export const mcExportKey = async (id: string) => mcRadios.get(id)!.public_key.repeat(2);
+export async function mcImportKey(id: string, _key: string, publicKey: string) {
+  await wait(900);
+  const st = mcRadios.get(id)!;
+  st.public_key = publicKey; st.node_id = publicKey.slice(0, 8);
+  log(id, "verify", "The radio has its own identity back (demo)");
+  return clone(st);
+}
 const DEMO_RPTR = "c0ffee02" + "1".repeat(56);
 export const mcContacts = async (_id: string): Promise<McContact[]> => {
   await wait(400);
@@ -288,7 +317,7 @@ export async function firmwareUpdate(id: string, system: string, board: string):
   const uf2 = !/heltec/i.test(board);
   log(id, "firmware", uf2 ? "Asking the radio to restart into update mode (demo)" : "Updating over USB (demo)");
   if (uf2) { await wait(1200); log(id, "firmware", "Copying the update to the board's drive (demo)"); await wait(900); }
-  else await espFlash("update");
+  else await espFlash("update", undefined);
   if (system === "meshtastic") {
     const st = radios.get(id);
     if (st) { st.metadata = { ...st.metadata, firmware_version: demoMt }; restarting.set(id, st); radios.delete(id); }

@@ -1,7 +1,7 @@
 // One guided action: detect, back up, flash, check, restore, verify. The job
 // remembers how far it got, so a failed step can be tried again from where it
 // stopped, and nothing is flashed until the backup has been read back.
-// Pure logic, tested against pretend radios in safeFlash.test.ts.
+// Pure logic, tested against pretend radios in guidedFlash.test.ts.
 import { messageOf, restoreBackup, saveBackup, settled, takeBackup, type RadioBackup, type RadioIo, type RestoreReport, type System } from "./backup";
 import type { McState } from "./mc";
 import type { EspMode, EspPlan, EspResult, FirmwareTarget, RadioState, Target, Uf2Drive } from "./types";

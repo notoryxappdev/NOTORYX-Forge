@@ -82,8 +82,8 @@ export function NewFirmwareBanner({ fw, updatable, onUpdateAll }: { fw: Firmware
 }
 
 /** Firmware line and update button for the radio on the bench. */
-export function FirmwareStatus({ system, nodeId, match, onUpdate, onPicked }: {
-  system: "meshtastic" | "meshcore"; nodeId: string; match: UpdateMatch | NoMatch; onUpdate: () => void; onPicked: () => void;
+export function FirmwareStatus({ system, nodeId, match, onUpdate, onSafe, onPicked }: {
+  system: "meshtastic" | "meshcore"; nodeId: string; match: UpdateMatch | NoMatch; onUpdate: () => void; onSafe: () => void; onPicked: () => void;
 }) {
   const [pick, setPick] = useState("");
   if (!isMatch(match)) {
@@ -102,16 +102,18 @@ export function FirmwareStatus({ system, nodeId, match, onUpdate, onPicked }: {
       </div>
     );
   }
+  const safe = <button className="btn small" style={{ width: "100%", marginTop: 8, whiteSpace: "normal", height: "auto" }} onClick={onSafe} title="Back up the radio to a locked file, install the firmware, restore everything, and check it">Back up, install and restore…</button>;
   const via = match.how === "esp" ? "over USB" : "through the board's update drive";
   if (match.status === "update") {
     return (
       <div style={{ marginTop: 8 }}>
         <button className="btn hot" style={{ width: "100%" }} onClick={onUpdate}>Update firmware</button>
         <p className="sub" style={{ margin: "6px 0 0" }}><span className="mono">{match.installed} → {match.available}</span><br />Keeps settings and keys. Installs {via}.</p>
+        {safe}
       </div>
     );
   }
-  return <p className="sub" style={{ margin: "8px 0 0" }}>{match.status === "current" ? `✓ Up to date with Forge's firmware pack (${match.available}).` : match.status === "radio-newer" ? `The radio runs newer firmware than Forge's pack (${match.available}).` : "Forge couldn't tell which firmware version the radio runs."}</p>;
+  return <><p className="sub" style={{ margin: "8px 0 0" }}>{match.status === "current" ? `✓ Up to date with Forge's firmware pack (${match.available}).` : match.status === "radio-newer" ? `The radio runs newer firmware than Forge's pack (${match.available}).` : "Forge couldn't tell which firmware version the radio runs."}</p>{safe}</>;
 }
 
 export interface UpdateItem {
