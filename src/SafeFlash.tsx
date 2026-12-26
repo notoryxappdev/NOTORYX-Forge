@@ -102,7 +102,10 @@ export function BackupSheet({ system, id, port, onDone, onClose }: { system: Sys
       setB(await takeBackup(io, open.current!.id, open.current!.system));
     } catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
   };
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return; // Development builds mount twice; open the radio once.
+    started.current = true;
     look();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -266,7 +269,10 @@ export function SafeFlashSheet({ item, pack, edits, onRunning, onClosed, onReope
     setPhase("look"); setError("");
     try { await detect(io, job.current); setPhase("ready"); } catch (e) { setError(messageOf(e)); setPhase("failed"); }
   };
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return; // Development builds mount twice; open the radio once.
+    started.current = true;
     look();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
