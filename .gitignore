@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-flasher/
+src-tauri/target/
+src-tauri/gen/
+firmware-pack/
+*.forgepack
+.DS_Store
+*.log
+.firmware-cache/
+NOTORYX-Forge-firmware-pack.zip*

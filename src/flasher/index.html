@@ -1,0 +1,52 @@
+<main>
+  <header>
+    <h1>NOTORYX Forge offline flasher</h1>
+    <p>Installs a firmware file on an ESP32 board from this page. It works without internet and sends nothing anywhere.</p>
+  </header>
+  <div id="unsupported" class="box bad" role="alert" hidden>
+    <b>This browser can't reach USB serial ports.</b>
+    Open this file in Chrome or Edge on a Mac, Windows or Linux computer. Safari, Firefox and phones don't support Web Serial.
+  </div>
+
+  <section aria-labelledby="h1">
+    <h2 id="h1"><span>1</span> Connect the board</h2>
+    <p>Plug it in by USB, then choose its port. Connecting restarts the board. Nothing is written yet.</p>
+    <button id="connect">Choose port</button>
+    <button id="disconnect" class="quiet" hidden>Disconnect</button>
+    <p id="board" class="result" role="status"></p>
+  </section>
+
+  <section aria-labelledby="h2">
+    <h2 id="h2"><span>2</span> Choose the firmware</h2>
+    <p>Pick the .bin file made for your exact board. Boards with the same chip can still need different firmware, and this page can't tell them apart.</p>
+    <label class="file" for="file">Firmware file (.bin)</label>
+    <input id="file" type="file" accept=".bin">
+    <p id="fw" class="result" role="status"></p>
+  </section>
+
+  <section aria-labelledby="h3">
+    <h2 id="h3"><span>3</span> Flash</h2>
+    <label id="erase" class="tick" hidden><input id="ok" type="checkbox"> <span>I understand everything on this board is erased: settings, channel keys, its own device keys and node list.</span></label>
+    <button id="flash" class="hot" disabled>Flash the board</button>
+    <div id="prog" hidden>
+      <p id="stage" role="status"></p>
+      <div id="track" role="progressbar" aria-label="Flashing progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="fill"></div></div>
+    </div>
+    <p id="done" class="box good" role="status" hidden></p>
+  </section>
+
+  <div id="error" class="box bad" role="alert" hidden></div>
+  <details id="tips"><summary>Device not found or not answering?</summary><ul id="tiplist"></ul></details>
+  <p class="note" id="region"></p>
+
+  <section aria-labelledby="h4">
+    <h2 id="h4">Log</h2>
+    <pre id="log" tabindex="0" aria-label="Log"></pre>
+    <button id="copy" class="quiet">Copy log</button>
+  </section>
+
+  <footer>
+    <p>NOTORYX Forge <!--VERSION-->. Licensed GPL-3.0-only. Not made by or affiliated with Meshtastic, MeshCore or Espressif.</p>
+    <details><summary>Licences and third-party notices</summary><pre id="notices"><!--NOTICES--></pre></details>
+  </footer>
+</main>

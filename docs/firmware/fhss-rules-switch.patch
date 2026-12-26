@@ -1,0 +1,518 @@
+From e3bf48a8440ec53be428b31180c19c81112e6bd4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 00:20:10 +0000
+Subject: [PATCH] Add a switch that keeps FHSS inside the US hopping rules
+
+set fhss.rules fcc makes the radio refuse hopping plans that break the
+US 902-928 MHz hopping rules (47 CFR 15.247) and drop frames that cannot
+finish inside their 400 ms slot. set fhss.rules off lifts that for bench
+tests and baselines. The switch is saved across restarts and starts off,
+or on when built with -DMESH_FHSS_FCC=1.
+
+- With the switch on, plans must stay inside 902-928 MHz, use at most
+  500 kHz, have at least 50 channels, use even spacing, and keep
+  channels 1.6 bandwidths apart; a frame longer than 380 ms on the air
+  is never keyed; a saved plan that breaks a rule is not started.
+- get fhss.rules reports the switch, the largest frame that fits a slot,
+  and the first rule the current plan breaks, whichever way it is set.
+- The switch can't be turned on over a running plan it would refuse.
+
+The fixed rendezvous channel, measured bandwidth and power, and
+certification remain open and are listed in docs/fhss.md.
+
+---
+ docs/fhss.md                      |  62 ++++++++++++
+ src/Dispatcher.cpp                |  13 +++
+ src/FrequencyHopping.h            |  54 ++++++++++
+ src/helpers/FrequencyHoppingCLI.h |  76 +++++++++++++-
+ test/test_frequency_hopping.py    | 158 ++++++++++++++++++++++++++++++
+ 5 files changed, 362 insertions(+), 1 deletion(-)
+
+diff --git a/docs/fhss.md b/docs/fhss.md
+index ccad87f..6265fb0 100644
+--- a/docs/fhss.md
++++ b/docs/fhss.md
+@@ -139,6 +139,8 @@ tag helps separate networks using the same lowest frequency.
+ | --- | --- |
+ | `get fhss` | Plan, mode, lock state, current slot, target frequency in Hz and Radio2 status. The target can return to the lowest frequency between data windows. |
+ | `get fhss.sync` | Exchange state, lowest frequency, cycle length, local source and last accepted peer source and UTC seconds. `last=none utc=0` means no peer timestamp has been accepted for this session. |
++| `get fhss.rules` | Whether the radio enforces the US hopping rules (`fcc` or `off`), the largest frame in bytes that fits one slot on the current plan, and `plan=ok` or the first rule the plan breaks. |
++| `set fhss.rules fcc` or `off` | Turn that enforcement on or off. Saved across restarts. |
+ | `fhss.sync` | Request a fresh time exchange. An already pending exchange continues. |
+ | `set fhss on` or `set fhss auto` | Use the last plan, acquire timing automatically and allow a local schedule. |
+ | `set fhss leader` | Start the schedule immediately and keep the local phase. Use one leader for a controlled test. |
+@@ -227,6 +229,66 @@ available to an application.
+   remain readable. Earlier experimental builds shuffled slot 0 too.
+   Update all participating radios together.
+ 
++## US rules switch
++
++The radio can keep hopping inside the US 902–928 MHz hopping rules
++(47 CFR 15.247) itself, or leave that off for bench tests and baselines:
++
++```
++set fhss.rules fcc
++set fhss.rules off
++get fhss.rules
++```
++
++The switch is saved and survives a restart. A radio that has never had it set
++starts with it off, or on when built with `-DMESH_FHSS_FCC=1`. `get
++fhss.rules` answers `> fcc max=225 plan=ok`: the switch (`fcc` or `off`), the
++largest frame in bytes that fits one slot on the current plan, and `ok` or
++the first rule the plan breaks. That last part is reported even with the
++switch off, so a test plan shows what it would break.
++
++`set fhss.rules fcc` is refused while the radio is hopping on a plan the
++rules would refuse. Change the plan or run `set fhss off` first.
++
++With the switch on:
++
++| The radio refuses | Reply |
++| --- | --- |
++| Any part of the range outside 902–928 MHz | `Err - FCC: outside 902-928 MHz` |
++| Bandwidth above 500 kHz | `Err - FCC: bandwidth over 500 kHz` |
++| Fewer than 50 channels | `Err - FCC: needs 50 channels` |
++| A spacing seed | `Err - FCC: spacing seed not allowed` |
++| Channels closer than 1.6 bandwidths | `Err - FCC: channels too close` |
++| A plan on which not even a 16-byte frame fits a slot | `Err - FCC: frames exceed 0.4 s` |
++
++- **Dwell time** — a frame starts at most 20 ms into its 400 ms slot, so any
++  frame longer than 380 ms on the air is dropped before the transmitter is
++  keyed. At SF7, 125 kHz, CR 4/5 that is anything over 225 bytes.
++  `get fhss.rules` reports the limit for the current plan. With 50 or more
++  channels each frequency is visited once per cycle of 20 s or longer.
++- **Saved plans** — a saved plan that breaks a rule is not started at boot.
++  The radio stays on its fixed settings until a compliant plan is set or
++  the switch is turned off.
++- **`set fhss off`** always works.
++
++The switch is stricter than the rule in three places where firmware cannot
++know the rest: it asks for 50 channels at every bandwidth, so the 1 W class
++applies and no plan depends on a lower power limit; it allows even spacing
++only; and it keeps channels 1.6 bandwidths apart, the ratio LoRaWAN US915
++uses, as margin for the measured 20 dB bandwidth.
++
++The switch does not make a device certified. Still open:
++
++- **Rendezvous channel** — with time sync on, the lowest channel carries
++  sync frames and no data, so it is not used the same way as the others.
++  The rule asks for each frequency to be used equally on average.
++- **Measured values** — 20 dB bandwidth, conducted power, antenna gain and
++  out-of-band emissions are properties of the hardware and need a test lab.
++- **Power** — the firmware does not know the real output of a board with an
++  external amplifier. See [Boards above 22 dBm](#boards-above-22-dbm).
++- **Certification** — a grant belongs to the hardware maker and covers the
++  modes they had tested.
++
+ ## Firmware and wire format
+ 
+ The shared MeshCore implementation covers repeaters and observers,
+diff --git a/src/Dispatcher.cpp b/src/Dispatcher.cpp
+index 6b84784..e53fdfd 100644
+--- a/src/Dispatcher.cpp
++++ b/src/Dispatcher.cpp
+@@ -295,6 +295,19 @@ bool Dispatcher::startOutboundTransmit() {
+     restoreOutboundTxOverrides();
+     return false;
+   }
++#if MESH_ENABLE_FHSS
++  // With the US rules on, a frame that cannot end inside its slot would stay
++  // on one channel past 0.4 s. It can never be sent on this plan, so the
++  // caller drops it.
++  if (_radio->profiles() && _radio->profiles()->hoppingActive()
++      && _radio->profiles()->hopping.fcc_rules && airtime > HopPlan::MaxFrameMs) {
++    MESH_DEBUG_PRINTLN("%s Dispatcher::startOutboundTransmit(): FHSS frame over one slot, len=%d",
++                       getLogDateTime(), len);
++    restoreOutboundTxOverrides();
++    outbound_radio_retry_used = true; // not a radio fault: never retry it
++    return false;
++  }
++#endif
+   outbound_start = _ms->getMillis();
+   if (!_radio->startSendRaw(raw, len)) {
+ #if defined(MESH_W12_PRAM_SEQ_TX_LAB) && MESH_W12_PRAM_SEQ_TX_LAB
+diff --git a/src/FrequencyHopping.h b/src/FrequencyHopping.h
+index 50c9950..635bc98 100644
+--- a/src/FrequencyHopping.h
++++ b/src/FrequencyHopping.h
+@@ -4,6 +4,16 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++// "set fhss.rules fcc" makes the radio itself keep hopping inside the US
++// 902-928 MHz rules (47 CFR 15.247): plans that break them are refused and
++// frames that cannot finish inside their slot are never sent. "set fhss.rules
++// off" lifts that for bench tests and baselines. MESH_FHSS_FCC is only the
++// setting a radio starts with before one is saved. This does not certify a
++// device. See docs/fhss.md.
++#ifndef MESH_FHSS_FCC
++#define MESH_FHSS_FCC 0
++#endif
++
+ namespace mesh {
+ 
+ // Each equal-width bin contains one frequency. Order and within-bin
+@@ -37,6 +47,48 @@ struct HopPlan {
+     return center - limit * 1000U + (v % (2U * limit + 1U)) * 1000U;
+   }
+   float bandwidth() const { return bw_hz / 1000.0f; }
++  // A frame starts at most TxClose (20 ms) into its 400 ms slot, so it must
++  // be off the air within this long to stay on one channel for the slot.
++  static constexpr uint32_t MaxFrameMs = 380;
++  // LoRa time on air with the hopping preamble, explicit header and CRC,
++  // rounded up to a whole millisecond. Integer only, like the rest.
++  uint32_t airtimeMs(uint32_t bytes) const {
++    const uint32_t de = (uint64_t(1000U) << sf) >= uint64_t(16U) * bw_hz ? 1 : 0;
++    const int32_t bits = int32_t(8 * bytes) - 4 * int32_t(sf) + 28 + 16;
++    const uint32_t per = 4U * (sf - 2U * de);
++    const uint32_t payload = 8U + (bits > 0 ? ((uint32_t(bits) + per - 1U) / per) * cr : 0U);
++    // Preamble + 4.25 sync symbols + payload, in quarter symbols.
++    const uint64_t quarters = uint64_t(Preamble) * 4U + 17U + uint64_t(payload) * 4U;
++    return uint32_t(((quarters << sf) * 250U + bw_hz - 1U) / bw_hz);
++  }
++  // Longest frame that is off the air within limit_ms; zero when none is.
++  uint8_t maxFrameBytes(uint32_t limit_ms = MaxFrameMs) const {
++    uint8_t lo = 0, hi = 255;
++    while (lo < hi) {
++      const uint8_t mid = uint8_t((unsigned(lo) + hi + 1U) / 2U);
++      if (airtimeMs(mid) <= limit_ms) lo = mid; else hi = uint8_t(mid - 1U);
++    }
++    return lo;
++  }
++  // Why this plan is outside the US hopping rules, or null when it fits them
++  // as far as a plan can show. Deliberately stricter than the rule where the
++  // firmware cannot know the rest:
++  //  - 50 channels for every bandwidth, so the 1 W class always applies and
++  //    no plan depends on a lower power limit the firmware cannot verify;
++  //  - even spacing only, with channels at least 1.6 bandwidths apart, the
++  //    ratio LoRaWAN US915 uses (125 kHz in 200 kHz), as margin for the
++  //    measured 20 dB bandwidth;
++  //  - at least a 16-byte frame must fit a slot.
++  const char* fccViolation() const {
++    if (low_khz < 902000 || high_khz > 928000) return "outside 902-928 MHz";
++    if (bw_hz > 500000) return "bandwidth over 500 kHz";
++    if (count < 50) return "needs 50 channels";
++    if (spacing_seed) return "spacing seed not allowed";
++    const uint32_t width = (high_khz - low_khz) * 1000U / count;
++    if (uint64_t(width) * 5U < uint64_t(bw_hz) * 8U) return "channels too close";
++    if (maxFrameBytes() < 16) return "frames exceed 0.4 s";
++    return nullptr;
++  }
+   bool operator==(const HopPlan& other) const {
+     return count == other.count && seed == other.seed && spacing_seed == other.spacing_seed && low_khz == other.low_khz
+         && high_khz == other.high_khz && bw_hz == other.bw_hz && sf == other.sf && cr == other.cr;
+@@ -124,6 +176,8 @@ class FrequencyHopping {
+   static constexpr int32_t HalfSlot = SlotMs / 2, TrackMs = 16;
+   HopPlan plan;
+   Mode mode = Mode::Off;
++  // Runtime switch for the US rules; start() leaves it alone.
++  bool fcc_rules = MESH_FHSS_FCC;
+ 
+   bool active() const { return mode != Mode::Off; }
+   const char* status() const {
+diff --git a/src/helpers/FrequencyHoppingCLI.h b/src/helpers/FrequencyHoppingCLI.h
+index 062a55b..58f3a20 100644
+--- a/src/helpers/FrequencyHoppingCLI.h
++++ b/src/helpers/FrequencyHoppingCLI.h
+@@ -13,6 +13,8 @@ namespace mesh { namespace fhss {
+ using Mode = FrequencyHopping::Mode;
+ constexpr const char* Path = "/fhss";
+ constexpr size_t RecordSize = 64;
++constexpr const char* RulesPath = "/fhss.rules";
++constexpr size_t RulesSize = 12;
+ 
+ inline bool valid(Radio& radio, const HopPlan& p) {
+   // Reject even if the endpoints pass but a channel falls in a chip's band gap.
+@@ -33,11 +35,51 @@ inline void apply(RadioProfiles& profiles, const HopPlan& p, Mode mode, uint32_t
+   profiles.resetSwitchTest();
+ }
+ 
++// The rules switch has its own small record so the plan file keeps its format.
++inline void rulesRecord(uint8_t* bytes, bool on) {
++  memset(bytes, 0, RulesSize);
++  memcpy(bytes, "FHR1", 4);
++  bytes[4] = on ? 1 : 0;
++  storage::writeLE32(bytes + RulesSize - 4, storage::updateCRC32(0xffffffffUL, bytes, RulesSize - 4));
++}
++
++// False only for a record that is present but damaged; the default then stands.
++inline bool loadRules(FILESYSTEM* fs, bool& on) {
++  if (!fs->exists(RulesPath)) return true;
++  uint8_t bytes[RulesSize], expected[RulesSize];
++  if (!storage::readFixedSettingsFile(fs, RulesPath, bytes, sizeof bytes) || bytes[4] > 1) return false;
++  rulesRecord(expected, bytes[4] == 1);
++  if (memcmp(bytes, expected, sizeof bytes)) return false;
++  on = bytes[4] == 1;
++  return true;
++}
++
++inline bool saveRules(FILESYSTEM* fs, bool on) {
++  if (!fs) return false;
++  uint8_t bytes[RulesSize], verified[RulesSize];
++  rulesRecord(bytes, on);
++  if (storage::readFixedSettingsFile(fs, RulesPath, verified, sizeof verified)
++      && !memcmp(bytes, verified, sizeof bytes)) return true;
++#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
++  AtomicFileWriter file(fs, RulesPath);
++#else
++  ContactFileTransaction file(fs, RulesPath);
++#endif
++  return file && file.write(bytes, sizeof bytes) == sizeof bytes && file.commit()
++      && storage::readFixedSettingsFile(fs, RulesPath, verified, sizeof verified)
++      && !memcmp(bytes, verified, sizeof bytes);
++}
++
+ inline bool load(Radio& radio, FILESYSTEM* fs, uint32_t now) {
+   if (!fs || !radio.profiles()) return false;
+ #if defined(ESP32_PLATFORM) || defined(RP2040_PLATFORM)
+   if (!ContactFileTransaction::recover(fs, Path)) return false;
++  ContactFileTransaction::recover(fs, RulesPath);
+ #endif
++  bool rules = radio.profiles()->hopping.fcc_rules;
++  // A damaged switch falls back to the stricter setting.
++  if (!loadRules(fs, rules)) rules = true;
++  radio.profiles()->hopping.fcc_rules = rules;
+   if (!fs->exists(Path)) return true;
+   uint8_t bytes[RecordSize];
+   HopPlan p;
+@@ -51,6 +93,8 @@ inline bool load(Radio& radio, FILESYSTEM* fs, uint32_t now) {
+   if (p.spacing_seed && !p.maxOffsetKHz()) return false;
+   if (bytes[4] != uint8_t(Mode::Off) && (!valid(radio, p)
+           || radio.profiles()->primary.protocol != RadioProfileProtocol::MeshCore)) return false;
++  // With the rules on, a plan that breaks them stays on the fixed radio.
++  if (bytes[4] != uint8_t(Mode::Off) && rules && p.fccViolation()) return false;
+   apply(*radio.profiles(), p, Mode(bytes[4]), now);
+   return true;
+ }
+@@ -88,13 +132,39 @@ inline bool handle(Radio& radio, FILESYSTEM* fs, const char* command, char* repl
+   const bool get = !strcmp(command, "get fhss");
+   const bool sync = !strcmp(command, "fhss.sync");
+   const bool status = !strcmp(command, "get fhss.sync");
+-  if (!get && !sync && !status && strncmp(command, "set fhss ", 9)) return false;
++  const bool rules = !strcmp(command, "get fhss.rules");
++  const bool set_rules = !strncmp(command, "set fhss.rules ", 15);
++  if (!get && !sync && !status && !rules && !set_rules && strncmp(command, "set fhss ", 9)) return false;
+   auto* profiles = radio.profiles();
+   if (!profiles) {
+     snprintf(reply, size, "Err - FHSS unsupported");
+     return true;
+   }
+   auto& hop = profiles->hopping;
++  if (rules) {
++    // Lets an app show whether this radio enforces the rules itself, and the
++    // largest frame the current plan can send inside one slot.
++    const char* why = hop.plan.fccViolation();
++    snprintf(reply, size, "> %s max=%u plan=%s", hop.fcc_rules ? "fcc" : "off",
++        unsigned(hop.plan.maxFrameBytes()), why ? why : "ok");
++    return true;
++  }
++  if (set_rules) {
++    const char* value = command + 15;
++    const bool on = !strcmp(value, "fcc") || !strcmp(value, "on");
++    if (!on && strcmp(value, "off")) {
++      snprintf(reply, size, "Err - set fhss.rules fcc|off");
++    } else if (on && hop.active() && hop.plan.fccViolation()) {
++      // Never leave a radio hopping on a plan the switch says it refuses.
++      snprintf(reply, size, "Err - FCC: %s; change the plan or set fhss off first", hop.plan.fccViolation());
++    } else if (!saveRules(fs, on)) {
++      snprintf(reply, size, "Err - FHSS save unconfirmed");
++    } else {
++      hop.fcc_rules = on;
++      snprintf(reply, size, "OK - FHSS rules %s", on ? "fcc" : "off");
++    }
++    return true;
++  }
+   if (status) {
+     const int used = snprintf(reply, size, "> %s hz=%lu cycle=%lums clock=%s last=%s utc=%lu",
+         hop.active() ? hop.syncStatus() : "off", (unsigned long)hop.frequencyHz(0),
+@@ -155,6 +225,10 @@ inline bool handle(Radio& radio, FILESYSTEM* fs, const char* command, char* repl
+     snprintf(reply, size, "Err - unsupported radio plan");
+     return true;
+   }
++  if (mode != Mode::Off && hop.fcc_rules && p.fccViolation()) {
++    snprintf(reply, size, "Err - FCC: %s", p.fccViolation());
++    return true;
++  }
+   if (!save(fs, p, mode)) {
+     snprintf(reply, size, "Err - FHSS save unconfirmed");
+     return true;
+diff --git a/test/test_frequency_hopping.py b/test/test_frequency_hopping.py
+index bf914c4..4826d68 100644
+--- a/test/test_frequency_hopping.py
++++ b/test/test_frequency_hopping.py
+@@ -608,6 +608,143 @@ int main() {
+ """
+ 
+ 
++DISPATCHER_FCC = r"""
++int main() {
++  Fixture f;
++  f.r.expose_profiles = true;
++  auto& hop = f.r.profiles_data.hopping;
++  assert(hop.fcc_rules == bool(MESH_FHSS_FCC));
++  // Rules off: a frame longer than a slot is sent, as before.
++  hop.fcc_rules = false;
++  hop.start({}, mesh::FrequencyHopping::Mode::Leader, 100);
++  assert(!hop.fcc_rules);
++  f.r.outcomes = {Radio::Success, Radio::Success};
++  f.r.packet_airtime = mesh::HopPlan::MaxFrameMs + 1;
++  f.queue(10, 1);
++  f.loop(101); f.loop(110);
++  assert(f.r.calls == 1 && !f.d.failed);
++  hop.sent(); f.loop(111);
++  assert(f.d.complete == 1);
++  // Rules on: one millisecond over is dropped, never keyed, not retried.
++  hop.fcc_rules = true;
++  f.queue(20, 1);
++  hop.tick(500); f.loop(512);
++  assert(f.r.calls == 1 && f.d.failed == 1 && !f.m.getOutboundTotal());
++  for (unsigned i = 2; i < 6; i++) { hop.tick(100 + i * 400); f.loop(112 + i * 400); }
++  assert(f.r.calls == 1 && f.d.failed == 1);
++  // The longest frame that fits is sent as usual.
++  f.r.packet_airtime = mesh::HopPlan::MaxFrameMs;
++  f.queue(30, 1);
++  hop.tick(2500); f.loop(2512);
++  assert(f.r.calls == 2 && f.r.ids[1] == 30);
++  hop.sent(); f.loop(2513);
++  assert(f.d.complete == 2 && f.d.failed == 1);
++}
++"""
++
++FCC_HARNESS = r"""
++#include <cassert>
++#include <string>
++#define ATOMIC_FILE_WRITER_IMPLEMENTATION
++#include "FrequencyHoppingCLI.h"
++using namespace mesh;
++int main() {
++  Radio radio;
++  MemoryFS fs;
++  char reply[157];
++  auto run = [&](const char* cmd) {
++    assert(fhss::handle(radio, &fs, cmd, reply, sizeof reply));
++    return !strncmp(reply, "OK", 2);
++  };
++  auto& h = radio.data.hopping;
++  radio.data.primary = {910.525f,62.5f,32,7,6};
++
++  // Time on air matches the LoRa formula with the 32-symbol preamble.
++  HopPlan p;
++  assert(p.airtimeMs(255) == 425 && p.airtimeMs(239) == 399 && p.airtimeMs(240) == 404);
++  assert(p.maxFrameBytes(400) == 239 && p.maxFrameBytes() == 225);
++  assert(p.airtimeMs(225) <= HopPlan::MaxFrameMs && p.airtimeMs(226) > HopPlan::MaxFrameMs);
++  p.sf = 12;
++  assert(p.airtimeMs(254) == 9806 && p.maxFrameBytes() == 0);
++
++  // The build flag is only the setting a radio starts with.
++  assert(h.fcc_rules == bool(MESH_FHSS_FCC));
++  assert(fhss::load(radio, &fs, 1) && h.fcc_rules == bool(MESH_FHSS_FCC));
++
++  struct Case { const char* plan; const char* why; };
++  const Case cases[] = {
++    {"50,902,928,125,7,5", nullptr},
++    {"64,902,928,125,7,5", nullptr},
++    {"50,123,902,928,125,7,5", nullptr},
++    {"50,902,928,250,7,5", nullptr},
++    {"64,902.125,927.875,62.5,7,6", nullptr},
++    {"50,860,930,125,7,5", "outside 902-928 MHz"},
++    {"50,902,928.001,125,7,5", "outside 902-928 MHz"},
++    {"49,902,928,125,7,5", "needs 50 channels"},
++    {"25,902,928,250,7,5", "needs 50 channels"},
++    {"50,,42,902,928,125,7,5", "spacing seed not allowed"},
++    {"100,902,928,250,7,5", "channels too close"},
++    {"64,902,928,125,12,5", "frames exceed 0.4 s"},
++  };
++  for (bool rules : {false, true}) {
++    assert(run("set fhss off"));
++    assert(run(rules ? "set fhss.rules fcc" : "set fhss.rules off") && h.fcc_rules == rules);
++    for (const auto& c : cases) {
++      HopPlan parsed;
++      assert(HopPlan::parse(c.plan, parsed));
++      const char* why = parsed.fccViolation();
++      assert((!why && !c.why) || (why && c.why && !strcmp(why, c.why)));
++      const bool ok = run((std::string("set fhss ") + c.plan).c_str());
++      assert(ok == (!rules || !c.why));
++      if (!ok) assert(!strncmp(reply, "Err - FCC: ", 11) && !strcmp(reply + 11, c.why));
++    }
++  }
++  // Rules on: a refused plan leaves the last good one running and saved.
++  assert(run("set fhss 50,902,928,125,7,5") && h.active());
++  const auto good = fs.files.at("/fhss");
++  assert(!run("set fhss 50,860,930,125,7,5"));
++  assert(h.active() && h.plan.low_khz == 902000 && fs.files.at("/fhss") == good);
++  run("get fhss.rules"); assert(!strcmp(reply, "> fcc max=225 plan=ok"));
++  assert(!run("set fhss.rules maybe") && h.fcc_rules);
++
++  // Rules off for a bench test: the same plan is accepted and survives a restart.
++  assert(run("set fhss.rules off") && !strcmp(reply, "OK - FHSS rules off"));
++  assert(run("set fhss 50,860,930,125,7,5") && h.plan.low_khz == 860000);
++  run("get fhss.rules"); assert(!strcmp(reply, "> off max=225 plan=outside 902-928 MHz"));
++  Radio bench;
++  assert(fhss::load(bench, &fs, 1) && !bench.data.hopping.fcc_rules && bench.data.hopping.active());
++
++  // The switch can't be turned on over a plan it would refuse.
++  assert(!run("set fhss.rules fcc") && !h.fcc_rules && h.active());
++  assert(strstr(reply, "Err - FCC: outside 902-928 MHz"));
++  assert(run("set fhss off") && run("set fhss.rules fcc") && h.fcc_rules);
++  assert(run("set fhss.rules on") && run("set fhss off"));
++
++  // Rules on with an out-of-rules plan on file: it is not started.
++  uint8_t legacy[64] = {'F','H','S','1',1};
++  const char* text = "25,1,902.000,928.000,250.000,7,5";
++  memcpy(legacy + 5, text, strlen(text));
++  storage::writeLE32(legacy + 60, storage::updateCRC32(0xffffffffUL, legacy, 60));
++  fs.files.at("/fhss").assign(legacy, legacy + 64);
++  Radio stale;
++  assert(!fhss::load(stale, &fs, 1) && stale.data.hopping.fcc_rules && !stale.data.hopping.active());
++
++  // A damaged switch falls back to the stricter setting.
++  fs.files.at("/fhss.rules")[4] ^= 1;
++  Radio damaged;
++  damaged.data.hopping.fcc_rules = false;
++  fhss::load(damaged, &fs, 1);
++  assert(damaged.data.hopping.fcc_rules && !damaged.data.hopping.active());
++
++  // A failed save changes nothing.
++  fs.files.erase("/fhss.rules");
++  fs.fail_write = true;
++  h.fcc_rules = true;
++  assert(!run("set fhss.rules off") && h.fcc_rules);
++}
++"""
++
++
+ class FrequencyHoppingTests(unittest.TestCase):
+     def build_run(self, work, source, flags):
+         (work / "test.cpp").write_text(source)
+@@ -632,6 +769,27 @@ class FrequencyHoppingTests(unittest.TestCase):
+                     self.build_run(work, HARNESS, ["-D" + platform, "-I" + str(work),
+                         "-Itest/fixtures/radio_profiles/mocks", "-Isrc/helpers", "-Iexamples/simple_repeater"])
+ 
++    def test_fcc_rules(self):
++        with tempfile.TemporaryDirectory() as temp:
++            work = Path(temp)
++            (work / "Dispatcher.h").write_text(MOCK_RADIO)
++            (work / "helpers").mkdir()
++            transaction = (ROOT / "src/helpers/ContactFileTransaction.h").read_text()
++            transaction = transaction.replace('#include "IdentityStore.h"', '#include <helpers/IdentityStore.h>')
++            (work / "helpers/ContactFileTransaction.h").write_text(transaction)
++            for fcc in ("0", "1"):
++                with self.subTest(fcc=fcc):
++                    self.build_run(work, FCC_HARNESS, ["-DESP32_PLATFORM", "-DMESH_FHSS_FCC=" + fcc, "-I" + str(work),
++                        "-Itest/fixtures/radio_profiles/mocks", "-Isrc/helpers", "-Iexamples/simple_repeater"])
++
++    def test_fcc_drops_frames_longer_than_a_slot(self):
++        for fcc in ("0", "1"):
++            with self.subTest(fcc=fcc), tempfile.TemporaryDirectory() as temp:
++                fixture = (ROOT / "test/fixtures/pre_tx_retry/main.cpp").read_text().split("int main()")[0]
++                self.build_run(Path(temp), fixture + DISPATCHER_FCC, ["-DMESH_W12_PRAM_SEQ_TX_LAB=1",
++                    "-DMESH_FHSS_FCC=" + fcc, "-Itest/mocks", "src/Dispatcher.cpp", "src/Packet.cpp",
++                    "src/helpers/StaticPoolPacketManager.cpp"])
++
+     def test_dispatcher_queue(self):
+         with tempfile.TemporaryDirectory() as temp:
+             fixture = (ROOT / "test/fixtures/pre_tx_retry/main.cpp").read_text().split("int main()")[0]
+-- 
+2.43.0
+

@@ -1,0 +1,58 @@
+# Frequency hopping (FHSS) with Forge
+
+Forge can read, set and roll out frequency hopping on MeshCore radios whose
+firmware supports it. A hopping radio moves between channels on a shared
+schedule instead of staying on one frequency.
+
+Hopping needs experimental MeshCore firmware built with hopping support.
+Radios on other firmware show no hopping setting.
+
+## The standard plan
+
+Use one plan across a mesh. Radios on different plans can't hear each other.
+
+| | Plan text | Channels | Spacing | Full cycle |
+| --- | --- | --- | --- | --- |
+| **US-50** (recommended) | `50,1,902.000,928.000,125.000,7,5` | 50 | 520 kHz | 20 s |
+| US-64 (firmware default) | `64,1,902.000,928.000,125.000,7,5` | 64 | 406.25 kHz | 25.6 s |
+
+Both use 902–928 MHz, 125 kHz bandwidth, SF7, coding rate 4/5, order seed 1
+and even spacing. US-50 is the smallest plan that meets the US channel count
+for this bandwidth, so radios find each other soonest.
+
+## Moving a mesh to hopping
+
+A hopping radio and a fixed-frequency radio can't hear each other, so a mesh
+moves together.
+
+1. **Check the fleet.** The Fleet page shows which radios are hopping, on
+   which plan, which can hop but are still fixed, and which can't hop with
+   their firmware.
+2. **Update firmware** on the radios that can't hop, or accept that they stay
+   behind.
+3. **Build a team kit** with a hopping plan (Team kit → MeshCore → Frequency
+   hopping).
+4. **Write the kit.** Forge writes repeaters and room servers first, then
+   companion radios. It names any radio the kit would leave behind.
+5. **Read the fleet again** to confirm every radio is on the same plan.
+
+Hopping can't be changed over the mesh: the radio would move away before
+Forge could check it. Do it over USB, Bluetooth or the network.
+
+## What Forge checks, and what it doesn't
+
+Forge refuses plans the firmware would refuse (channel count, range, seeds).
+It also flags plans that fall outside the US 902–928 MHz hopping rules
+(47 CFR 15.247): range, channel count, bandwidth, spacing seed, and packets
+too long for one 0.4 s slot. Those flags are advice. Forge still writes the
+plan.
+
+Forge is not a compliance check. Whether a radio is legal to operate depends
+on its firmware and hardware:
+
+- The firmware has to keep every transmission inside one slot and refuse
+  plans outside the rules. A switch for that has been written but is not
+  in any firmware yet: `set fhss.rules fcc` turns it on, `set fhss.rules off` turns it off
+  for bench tests and baselines.
+- Bandwidth, power and emissions are measured in a test lab.
+- Certification belongs to the hardware maker.
