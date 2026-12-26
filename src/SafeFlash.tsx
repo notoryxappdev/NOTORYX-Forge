@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, onFlash, pickBackupOpen, pickBackupSave } from "./api";
 import { messageOf, notInBackup, openBackup, restoreBackup, saveBackup, takeBackup, type RadioBackup, type RestoreReport, type System } from "./backup";
-import { KEY_LOSS } from "./keyGuard";
+import { KEY_LOSS, SAFE_LINK } from "./keyGuard";
 import type { McState } from "./mc";
 import { canErase, detect, flashAgain, newJob, run, setPendingRestore, STEPS, type FlashIo, type Job, type Pending, type Step } from "./guidedFlash";
 import { passphraseProblem } from "./share";
@@ -68,6 +68,17 @@ export function KeyLossGuard({ why, savedTo, onBackup, cantBackup, ok, setOk, di
   );
 }
 
+/** The tick for sending keys over a link others could read. */
+function OpenLinkGuard({ risk, ok, setOk, disabled }: { risk: string; ok: boolean; setOk: (v: boolean) => void; disabled: boolean }) {
+  return (
+    <div className="banner" role="group" aria-label="This connection isn't private" style={{ marginTop: 10 }}>
+      <b>This connection isn't private.</b>
+      <div style={{ marginTop: 4 }}>{risk}</div>
+      <label className="tick" style={{ marginTop: 8, alignItems: "flex-start", color: "inherit" }}><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} disabled={disabled} />I understand. Send the keys over this connection anyway.</label>
+    </div>
+  );
+}
+
 const Contents = ({ b }: { b: RadioBackup }) => (
   <div className="kv">
     <span>Radio</span><span>{b.name} · {b.node_id}</span>
@@ -82,9 +93,11 @@ function NotHeld({ b, title }: { b: RadioBackup; title: string }) {
 }
 
 /** Back up one radio. Give the id of an open one, or a port to open for the backup and close again. */
-export function BackupSheet({ system, id, port, onDone, onClose }: { system: System; id?: string; port?: string; onDone?: (path: string, identityHeld: boolean) => void; onClose: () => void }) {
+export function BackupSheet({ system, id, port, risk: riskNow, onDone, onClose }: { system: System; id?: string; port?: string; risk?: string | null; onDone?: (path: string, identityHeld: boolean) => void; onClose: () => void }) {
   const [b, setB] = useState<RadioBackup | null>(null);
-  const [busy, setBusy] = useState("Reading the radio…");
+  const [risk] = useState(riskNow ?? null);
+  const [sendOk, setSendOk] = useState(false);
+  const [busy, setBusy] = useState(risk ? "" : "Reading the radio…");
   const [error, setError] = useState("");
   const [path, setPath] = useState("");
   const pw = usePassphrase();
@@ -99,14 +112,14 @@ export function BackupSheet({ system, id, port, onDone, onClose }: { system: Sys
         const other = system === "meshtastic" ? "meshcore" : "meshtastic";
         try { await tryOpen(system); } catch (e) { try { await tryOpen(other); } catch { throw e; } }
       }
-      setB(await takeBackup(io, open.current!.id, open.current!.system));
+      setB(await takeBackup(io, open.current!.id, open.current!.system, { risk, agreed: sendOk }));
     } catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
   };
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return; // Development builds mount twice; open the radio once.
     started.current = true;
-    look();
+    if (!risk) look();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   /** Let go of a radio this sheet opened itself. */
@@ -123,6 +136,7 @@ export function BackupSheet({ system, id, port, onDone, onClose }: { system: Sys
     <Sheet id="bk-h" title={path ? "Backup saved and checked" : "Back up this radio"} busy={!!busy} onClose={close}>
       <p className="sub" style={{ margin: "0 0 8px" }}>{path ? "Forge opened the saved file again and it matches the radio. Keep the file and its passphrase somewhere safe." : "Saves the radio's identity, name, channels and every setting Forge can read to one locked file on this computer."}</p>
       {path && <p className="mono" style={{ overflowWrap: "anywhere" }}>{path}</p>}
+      {risk && !b && <OpenLinkGuard risk={risk} ok={sendOk} setOk={setSendOk} disabled={!!busy} />}
       {b && <Contents b={b} />}
       {b && !b.identity.held && <div className="banner" style={{ marginTop: 10 }}>{b.identity.why} The backup will hold its settings only: if the radio is erased, it gets a new identity. {KEY_LOSS}</div>}
       {b && <NotHeld b={b} title="What the backup can't hold" />}
@@ -131,7 +145,7 @@ export function BackupSheet({ system, id, port, onDone, onClose }: { system: Sys
       {error && <div className="errbox" role="alert" style={{ marginTop: 12 }}>{error}</div>}
       <div className="row">
         <button className="btn" onClick={close} disabled={!!busy}>{path ? "Close" : "Cancel"}</button>
-        {!b && !busy && <button className="btn hot" onClick={look}>Try again</button>}
+        {!b && !busy && <button className="btn hot" onClick={look} disabled={!!risk && !sendOk}>{risk && !error ? "Read the radio" : "Try again"}</button>}
         {b && !path && <button className="btn hot" onClick={save} disabled={!!busy || !pw.ready}>Choose where to save…</button>}
       </div>
     </Sheet>
@@ -164,7 +178,7 @@ function Report({ r, gone }: { r: RestoreReport; gone: string[] }) {
   );
 }
 
-/** Put a backup file onto an open radio, over USB. */
+/** Put a backup file onto an open radio. */
 export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }: { radios: OpenRadio[]; pending?: Pending | null; onRunning: (on: boolean) => void; onRestored: (system: System, id: string, st: AnyState) => void; onClose: () => void }) {
   const [path, setPath] = useState(pending?.path ?? "");
   const [pass, setPass] = useState("");
@@ -172,9 +186,12 @@ export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }
   const [to, setTo] = useState("");
   const [now, setNow] = useState<RadioBackup | null>(null);
   const [ok, setOk] = useState(false);
+  const [sendOk, setSendOk] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [report, setReport] = useState<RestoreReport | null>(null);
+  const riskOf = (id: string) => radios.find((r) => r.system === b?.system && r.id === id)?.keyRisk ?? null;
+  const risk = riskOf(to);
   const fits = b ? radios.filter((r) => r.system === b.system && !r.id.includes(" via ")) : [];
 
   const unlock = async () => {
@@ -183,20 +200,21 @@ export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }
       const x = await openBackup(io, path, pass);
       setB(x); setPass("");
       const same = radios.find((r) => r.system === x.system && r.nodeId === x.node_id && !r.id.includes(" via "));
-      if (same) await choose(same.id, x);
+      if (same) await choose(same.id, x, same.keyRisk ?? null);
     } catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
   };
-  const choose = async (id: string, x = b!) => {
-    setTo(id); setNow(null); setOk(false); setError("");
-    if (!id) return;
+  // Reading the radio already moves its keys, so on an open link that waits for the tick.
+  const choose = async (id: string, x = b!, risky = riskOf(id), agreed = false) => {
+    setTo(id); setNow(null); setOk(false); setSendOk(agreed); setError("");
+    if (!id || (risky && !agreed)) return;
     setBusy("Reading the radio…");
-    try { setNow(await takeBackup(io, id, x.system)); } catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
+    try { setNow(await takeBackup(io, id, x.system, risky ? { risk: risky, agreed } : SAFE_LINK)); } catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
   };
   const replaces = !!b && !!now && b.identity.held && now.identity.public_key.toLowerCase() !== b.identity.public_key.toLowerCase();
   const go = async () => {
     setBusy("Restoring…"); setError(""); onRunning(true);
     try {
-      const r = await restoreBackup(io, to, b!, (p) => setBusy(p === "verify" ? "Reading the radio back and comparing…" : "Writing the identity and settings. The radio may restart…"));
+      const r = await restoreBackup(io, to, b!, { risk, agreed: sendOk }, (p) => setBusy(p === "verify" ? "Reading the radio back and comparing…" : "Writing the identity and settings. The radio may restart…"));
       setReport(r); onRestored(b!.system, to, r.state);
       if (r.identity !== "failed" && pending?.path === path) setPendingRestore(null);
     } catch (e) { setError(messageOf(e)); } finally { setBusy(""); onRunning(false); }
@@ -227,6 +245,7 @@ export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }
               {fits.map((r) => <option key={r.id} value={r.id}>{r.name} · {r.nodeId}</option>)}
             </select></label></div>
         )}
+        {risk && <OpenLinkGuard risk={risk} ok={sendOk} setOk={(v) => choose(to, b, risk, v)} disabled={!!busy} />}
         {replaces && <div className="banner" style={{ marginTop: 10 }}>
           <b>{now!.name} takes on the identity of {b.name}.</b>
           <div style={{ marginTop: 4 }}>The identity it has now is replaced. {KEY_LOSS} If it was just erased or is a replacement, nobody is relying on that key yet. Two radios must never use the same identity at once.</div>
@@ -238,7 +257,7 @@ export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }
       {error && <div className="errbox" role="alert" style={{ marginTop: 12 }}>{error}</div>}
       <div className="row">
         <button className="btn" onClick={onClose} disabled={!!busy}>{report ? "Close" : "Cancel"}</button>
-        {b && !report && <button className="btn hot" onClick={go} disabled={!!busy || !now || (replaces && !ok)}>{error && now ? "Try again" : "Restore and check"}</button>}
+        {b && !report && <button className="btn hot" onClick={go} disabled={!!busy || !now || (!!risk && !sendOk) || (replaces && !ok)}>{error && now ? "Try again" : "Restore and check"}</button>}
       </div>
     </Sheet>
   );

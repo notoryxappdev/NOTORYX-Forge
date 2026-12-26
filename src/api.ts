@@ -69,9 +69,9 @@ export const api = {
   keyPairOk: (system: string, privateKey: string, publicKey: string): Promise<boolean> =>
     inApp ? invoke("key_pair_ok", { system, privateKey, publicKey }) : Promise.resolve(true),
   unknownSections: (id: string): Promise<string[]> => (inApp ? invoke("unknown_sections", { id }) : Promise.resolve([])),
-  mcExportKey: (id: string): Promise<string | null> => (inApp ? invoke("mc_export_key", { id }) : demo.mcExportKey(id)),
-  mcImportKey: (id: string, privateKey: string, publicKey: string): Promise<McState> =>
-    inApp ? invoke("mc_import_key", { id, privateKey, publicKey }) : demo.mcImportKey(id, privateKey, publicKey),
+  mcExportKey: (id: string, networkOk: boolean): Promise<string | null> => (inApp ? invoke("mc_export_key", { id, networkOk }) : demo.mcExportKey(id)),
+  mcImportKey: (id: string, privateKey: string, publicKey: string, networkOk: boolean): Promise<McState> =>
+    inApp ? invoke("mc_import_key", { id, privateKey, publicKey, networkOk }) : demo.mcImportKey(id, privateKey, publicKey),
   kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };
 

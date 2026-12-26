@@ -1,13 +1,17 @@
 // The guided flash against pretend radios: no hardware. Each pretend radio
 // keeps its settings and keys like the real firmware does, loses them in a
 // full install, and drops its connection when it restarts.
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { notInBackup, openBackup, parseBackup, restoreBackup, takeBackup } from "./backup";
+import { SAFE_LINK } from "./keyGuard";
 import { clone } from "./model";
 import type { McPlan, McState } from "./mc";
 import { canErase, detect, flashAgain, newJob, run, type FlashIo, type Job, type Step } from "./guidedFlash";
 import type { Obj, Plan, RadioState } from "./types";
 import type { UpdateMatch } from "./updates";
+
+// Backups here are really locked, and stretching a passphrase is slow on purpose.
+vi.setConfig({ testTimeout: 60_000 });
 
 const PORT = "/dev/pretend";
 const PASS = "seven quiet herons";
@@ -53,6 +57,7 @@ class Pretend implements FlashIo {
   prv = hexKey("a"); givesKey = true; takesKey = true;
   open = true; back = 0; // tries before the port answers again
   files = new Map<string, string>();
+  agreed: boolean[] = [];
   calls: string[] = []; fail: Record<string, string> = {};
   refuses: string[] = []; installs = ""; drives: { path: string; name: string }[] = [];
   constructor(r: { mt?: RadioState; mc?: McState }) { Object.assign(this, r); }
@@ -102,8 +107,8 @@ class Pretend implements FlashIo {
     return { written: 1, verified: true, mismatches: [], after: clone(st), restarted };
   }
   private identity(k: string) { this.prv = k; this.mc!.public_key = pub(k); this.mc!.node_id = pub(k).slice(0, 8); this.mc!.settings["public.key"] = pub(k); }
-  async mcExportKey() { await this.hit("mcExportKey"); return this.givesKey ? this.prv : null; }
-  async mcImportKey(_id: string, k: string) { await this.hit("mcImportKey"); if (!this.takesKey) throw "This firmware doesn't accept an identity from a backup"; this.identity(k); return clone(this.mc!); }
+  async mcExportKey(_id: string, ok: boolean) { this.agreed.push(ok); await this.hit("mcExportKey"); return this.givesKey ? this.prv : null; }
+  async mcImportKey(_id: string, k: string, _p: string, ok: boolean) { this.agreed.push(ok); await this.hit("mcImportKey"); if (!this.takesKey) throw "This firmware doesn't accept an identity from a backup"; this.identity(k); return clone(this.mc!); }
   async keyPairOk(_s: string, k: string, p: string) { return pub(k) === p; }
   async backupSave(path: string, text: string) { await this.hit("backupSave"); this.files.set(path, text); }
   async backupLoad(path: string) { await this.hit("backupLoad"); const t = this.files.get(path); if (!t) throw "Couldn't open it"; return t; }
@@ -303,14 +308,39 @@ describe("guided flash, MeshCore", () => {
     const r = new Pretend({ mc: mcRadio() });
     const read = r.mcRead.bind(r); let n = 0;
     r.mcRead = async () => { const st = await read(); if (n++ === 0) delete st.settings.tx; return st; };
-    await expect(takeBackup(r, PORT, "meshcore")).rejects.toThrow(/didn't agree/);
+    await expect(takeBackup(r, PORT, "meshcore", SAFE_LINK)).rejects.toThrow(/didn't agree/);
   });
 
   it("won't put a companion's backup on a repeater", async () => {
-    const b = await takeBackup(new Pretend({ mc: mcRadio() }), PORT, "meshcore");
+    const b = await takeBackup(new Pretend({ mc: mcRadio() }), PORT, "meshcore", SAFE_LINK);
     const rpt = new Pretend({ mc: mcRadio("repeater") });
-    await expect(restoreBackup(rpt, PORT, b)).rejects.toThrow(/repeater firmware/);
+    await expect(restoreBackup(rpt, PORT, b, SAFE_LINK)).rejects.toThrow(/repeater firmware/);
     expect(rpt.calls).not.toContain("mcImportKey");
+  });
+});
+
+describe("a link others could read", () => {
+  const risk = "crosses the network unencrypted";
+  it("sends nothing to the radio until the user agrees", async () => {
+    for (const [system, make] of [["meshtastic", () => new Pretend({ mt: mtRadio() })], ["meshcore", () => new Pretend({ mc: mcRadio() })]] as const) {
+      const r = make(), no = { risk, agreed: false }, yes = { risk, agreed: true };
+      await expect(takeBackup(r, PORT, system, no), system).rejects.toThrow(risk);
+      expect(r.calls, system).toEqual([]);
+      const b = await takeBackup(r, PORT, system, yes);
+      expect(b.identity.held).toBe(true);
+      const blank = make();
+      if (blank.mt) blank.mt = mtFresh(); else blank.install("v1.18.0-y", true);
+      await expect(restoreBackup(blank, PORT, b, no), system).rejects.toThrow(risk);
+      expect(blank.calls, system).toEqual([]);
+      expect((await restoreBackup(blank, PORT, b, yes)).identity).toBe("restored");
+      if (system === "meshcore") expect([...r.agreed, ...blank.agreed]).toEqual([true, true]);
+    }
+  });
+  it("never claims consent on a cable", async () => {
+    const r = new Pretend({ mc: mcRadio() });
+    await run(r, job("meshcore", "full"), go);
+    expect(r.agreed.length).toBeGreaterThan(1);
+    expect(r.agreed).not.toContain(true);
   });
 });
 
@@ -325,15 +355,15 @@ describe("backup files", () => {
     expect((await openBackup(r, j.path!, PASS)).name).toBe("Base Camp");
   });
   it("refuses other files and incomplete ones", async () => {
-    const b = await takeBackup(new Pretend({ mt: mtRadio() }), PORT, "meshtastic");
+    const b = await takeBackup(new Pretend({ mt: mtRadio() }), PORT, "meshtastic", SAFE_LINK);
     expect(() => parseBackup('{"kind":"notoryx-forge-kit"}')).toThrow(/isn't a Forge backup/);
     expect(() => parseBackup(JSON.stringify({ ...b, version: 2 }))).toThrow(/newer Forge/);
     expect(() => parseBackup(JSON.stringify({ ...b, meshtastic: undefined }))).toThrow(/damaged/);
   });
   it("list what no backup can hold", async () => {
-    const mt = notInBackup(await takeBackup(new Pretend({ mt: mtRadio() }), PORT, "meshtastic"));
+    const mt = notInBackup(await takeBackup(new Pretend({ mt: mtRadio() }), PORT, "meshtastic", SAFE_LINK));
     expect(mt.join()).toMatch(/config\.lora.*newer than this Forge/);
-    expect(notInBackup(await takeBackup(new Pretend({ mc: mcRadio("repeater") }), PORT, "meshcore")).join()).toMatch(/admin password/);
+    expect(notInBackup(await takeBackup(new Pretend({ mc: mcRadio("repeater") }), PORT, "meshcore", SAFE_LINK)).join()).toMatch(/admin password/);
   });
 });
 

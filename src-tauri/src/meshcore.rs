@@ -860,8 +860,12 @@ impl McSession {
     }
 
     /// The radio's own private key (hex), for a backup the user asked for. None
-    /// when the firmware won't give it out. Only over the cable; never logged.
-    pub fn export_key(&mut self) -> Result<Option<String>> {
+    /// when the firmware won't give it out. Never logged, and never asked for over
+    /// the mesh. Works over USB, Bluetooth and TCP. MeshCore only answers over
+    /// Bluetooth once the link is paired with a PIN and encrypted. TCP is not
+    /// encrypted, so there the user has to have accepted that (`network_ok`).
+    pub fn export_key(&mut self, network_ok: bool) -> Result<Option<String>> {
+        self.key_may_cross(network_ok)?;
         let companion = self.state.as_ref().ok_or_else(|| anyhow!("Read the radio first"))?.kind == "companion";
         let key = if companion {
             let f = self.request(&[CMD_EXPORT_PRIVATE_KEY], &[RESP_PRIVATE_KEY, RESP_DISABLED, RESP_ERR], Duration::from_secs(4))?;
@@ -875,9 +879,17 @@ impl McSession {
         Ok((key.len() == 128 && key.chars().all(|c| c.is_ascii_hexdigit())).then_some(key))
     }
 
+    fn key_may_cross(&self, network_ok: bool) -> Result<()> {
+        if self.target.crosses_network() && !network_ok {
+            bail!("The radio's private key would cross the network unencrypted, so Forge didn't send it. Connect the radio by USB, or agree to it first");
+        }
+        Ok(())
+    }
+
     /// Replace the radio's identity with the one in a backup, restart it, and
-    /// read it again to prove it kept the key.
-    pub fn import_key(&mut self, private_key: &str, public_key: &str, log: Log) -> Result<McState> {
+    /// read it again to prove it kept the key. `network_ok` as in `export_key`.
+    pub fn import_key(&mut self, private_key: &str, public_key: &str, network_ok: bool, log: Log) -> Result<McState> {
+        self.key_may_cross(network_ok)?;
         let companion = self.state.as_ref().ok_or_else(|| anyhow!("Read the radio first"))?.kind == "companion";
         // Checked before anything is sent: a damaged key would become a new identity.
         if !crate::identity::key_pair_ok("meshcore", private_key, public_key)? {
@@ -1707,19 +1719,42 @@ mod tests {
             let said = std::sync::Mutex::new(String::new());
             let log = |_: &str, m: &str| said.lock().unwrap().push_str(m);
             assert_eq!(s.read(&log).unwrap().public_key, old_public);
-            let kept = s.export_key().unwrap().expect("the radio gives out its key");
+            let kept = s.export_key(true).unwrap().expect("the radio gives out its key");
             assert_eq!(kept, old_private);
 
             // A full install gives the radio a new identity; the backup puts the old one back.
             *radio.lock().unwrap() = (new_private.clone(), new_public.clone());
             assert_eq!(s.read(&log).unwrap().public_key, new_public);
-            assert_eq!(s.import_key(&kept, &old_public, &log).unwrap().public_key, old_public);
+            assert_eq!(s.import_key(&kept, &old_public, true, &log).unwrap().public_key, old_public);
             assert_eq!(*radio.lock().unwrap(), (old_private.clone(), old_public.clone()));
 
             // A key that doesn't belong to the backup's public key never reaches the radio.
-            assert!(s.import_key(&new_private, &old_public, &log).is_err());
+            assert!(s.import_key(&new_private, &old_public, true, &log).is_err());
             assert_eq!(radio.lock().unwrap().0, old_private);
             assert!(!said.lock().unwrap().contains(&old_private[..16]), "keys never go into the log");
+        }
+    }
+
+    #[test]
+    fn a_key_crosses_the_network_only_when_agreed() {
+        let (old_private, old_public) = crate::identity::tests::meshcore_pair([1; 32]);
+        let (new_private, new_public) = crate::identity::tests::meshcore_pair([2; 32]);
+        for companion in [true, false] {
+            let (addr, radio) = fake_identity_radio(companion, true, &old_private, &old_public);
+            let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
+            s.read(&|_, _| {}).unwrap();
+            assert!(s.export_key(false).unwrap_err().to_string().contains("unencrypted"));
+            assert!(s.import_key(&new_private, &new_public, false, &|_, _| {}).unwrap_err().to_string().contains("unencrypted"));
+            assert_eq!(radio.lock().unwrap().0, old_private, "the radio was left alone");
+            assert_eq!(s.export_key(true).unwrap(), Some(old_private.clone()));
+        }
+        // Only TCP is a network: a cable and a paired Bluetooth link don't need asking.
+        for (t, asks) in [
+            (Target::Serial { port: "x".into() }, false),
+            (Target::Ble { id: "x".into(), name: "x".into() }, false),
+            (Target::Tcp { host: "x".into(), port: None }, true),
+        ] {
+            assert_eq!(McSession::new(t).key_may_cross(false).is_err(), asks);
         }
     }
 
@@ -1730,7 +1765,7 @@ mod tests {
             let (addr, _) = fake_identity_radio(companion, false, &private, &public);
             let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
             s.read(&|_, _| {}).unwrap();
-            assert_eq!(s.export_key().unwrap(), None);
+            assert_eq!(s.export_key(true).unwrap(), None);
         }
     }
 }

@@ -4,6 +4,7 @@
 // guidedFlash.test.ts.
 import { changes as mtDiff, clone, isSecretPath, planFor } from "./model";
 import { draftOfMc, labelOf, mcChanges, planForMc, type McDraft, type McPlan, type McState, type McWriteResult } from "./mc";
+import type { KeyLink } from "./keyGuard";
 import { isSealed, seal, unseal } from "./share";
 import type { Change, Json, Obj, Plan, RadioState, WriteResult } from "./types";
 
@@ -35,8 +36,8 @@ export interface RadioIo {
   unknownSections(id: string): Promise<string[]>;
   mcRead(id: string): Promise<McState>;
   mcWrite(id: string, plan: McPlan): Promise<McWriteResult>;
-  mcExportKey(id: string): Promise<string | null>;
-  mcImportKey(id: string, privateKey: string, publicKey: string): Promise<McState>;
+  mcExportKey(id: string, networkOk: boolean): Promise<string | null>;
+  mcImportKey(id: string, privateKey: string, publicKey: string, networkOk: boolean): Promise<McState>;
   keyPairOk(system: System, privateKey: string, publicKey: string): Promise<boolean>;
   backupSave(path: string, text: string): Promise<void>;
   backupLoad(path: string): Promise<string>;
@@ -58,8 +59,14 @@ const text = (v: Json | undefined) => (typeof v === "string" ? v : "");
 
 // ---------- Making a backup ----------
 
+/** Nothing is asked of the radio, or sent to it, until the user has accepted a link others could read. */
+function mayCross(link: KeyLink) {
+  if (link.risk && !link.agreed) throw new Error(link.risk);
+}
+
 /** Read the radio again and turn it into a backup. Throws when the read isn't complete enough to rely on. */
-export async function takeBackup(io: RadioIo, id: string, system: System, made = new Date().toISOString()): Promise<RadioBackup> {
+export async function takeBackup(io: RadioIo, id: string, system: System, link: KeyLink, made = new Date().toISOString()): Promise<RadioBackup> {
+  mayCross(link);
   if (system === "meshtastic") {
     const st = await io.read(id);
     const gaps = mtGaps(st);
@@ -84,7 +91,7 @@ export async function takeBackup(io: RadioIo, id: string, system: System, made =
     throw new Error("Two reads of the radio didn't agree, so there's no reliable backup. Try again.");
   }
   let priv: string | null = null, why: string | undefined;
-  try { priv = await io.mcExportKey(id); } catch (e) { why = `The radio didn't give out its private key (${messageOf(e)}).`; }
+  try { priv = await io.mcExportKey(id, link.agreed); } catch (e) { why = `The radio didn't give out its private key (${messageOf(e)}).`; }
   if (!priv) why ??= "This firmware doesn't give out its private key.";
   else if (!(await io.keyPairOk("meshcore", priv, st.public_key))) { priv = null; why = "The private key the radio gave doesn't belong to its public key."; }
   return {
@@ -237,9 +244,10 @@ const emptyPlan = (p: Plan) => !p.owner && !Object.keys(p.config).length && !Obj
  * Put a backup onto an open radio, then read the radio again and compare.
  * Safe to run again after a failure: only what still differs is written.
  */
-export async function restoreBackup(io: RadioIo, id: string, b: RadioBackup, on: (p: RestorePhase) => void = () => {}): Promise<RestoreReport> {
+export async function restoreBackup(io: RadioIo, id: string, b: RadioBackup, link: KeyLink, on: (p: RestorePhase) => void = () => {}): Promise<RestoreReport> {
+  mayCross(link);
   on("restore");
-  return b.system === "meshtastic" ? restoreMt(io, id, b, on) : restoreMc(io, id, b, on);
+  return b.system === "meshtastic" ? restoreMt(io, id, b, on) : restoreMc(io, id, b, link, on);
 }
 
 async function restoreMt(io: RadioIo, id: string, b: RadioBackup, on: (p: RestorePhase) => void): Promise<RestoreReport> {
@@ -279,7 +287,7 @@ async function restoreMt(io: RadioIo, id: string, b: RadioBackup, on: (p: Restor
 /** Values a MeshCore radio reports but never takes. */
 const MC_READ_ONLY = ["role", "public.key"];
 
-async function restoreMc(io: RadioIo, id: string, b: RadioBackup, on: (p: RestorePhase) => void): Promise<RestoreReport> {
+async function restoreMc(io: RadioIo, id: string, b: RadioBackup, link: KeyLink, on: (p: RestorePhase) => void): Promise<RestoreReport> {
   const was = b.meshcore!;
   let st = await io.mcRead(id);
   if (st.kind !== was.kind) throw new Error(`The backup is of a ${was.kind.replace("_", " ")}, but this radio runs ${st.kind.replace("_", " ")} firmware.`);
@@ -288,7 +296,7 @@ async function restoreMc(io: RadioIo, id: string, b: RadioBackup, on: (p: Restor
   if (b.identity.held) {
     if (same()) identity = "same";
     else {
-      try { st = await io.mcImportKey(id, b.private_key!, b.identity.public_key); identity = "restored"; }
+      try { st = await io.mcImportKey(id, b.private_key!, b.identity.public_key, link.agreed); identity = "restored"; }
       catch (e) { identity = "failed"; identityWhy = messageOf(e); st = await settled(io, () => io.mcRead(id)); }
     }
   }

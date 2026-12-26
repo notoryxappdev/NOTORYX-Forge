@@ -2,6 +2,7 @@
 // remembers how far it got, so a failed step can be tried again from where it
 // stopped, and nothing is flashed until the backup has been read back.
 // Pure logic, tested against pretend radios in guidedFlash.test.ts.
+import { SAFE_LINK } from "./keyGuard";
 import { messageOf, restoreBackup, saveBackup, settled, takeBackup, type RadioBackup, type RadioIo, type RestoreReport, type System } from "./backup";
 import type { McState } from "./mc";
 import type { EspMode, EspPlan, EspResult, FirmwareTarget, RadioState, Target, Uf2Drive } from "./types";
@@ -60,7 +61,8 @@ export const canErase = (m: UpdateMatch) => m.how === "esp" && m.target.files.so
 
 /** Step 1. Reads the radio and works out whether its identity can be saved. Nothing changes. */
 export async function detect(io: FlashIo, job: Job): Promise<void> {
-  job.backup = await takeBackup(io, job.id, job.system);
+  // Flashing needs a cable, so the keys only ever cross USB here.
+  job.backup = await takeBackup(io, job.id, job.system, SAFE_LINK);
   job.at = "backup";
 }
 
@@ -96,7 +98,7 @@ export async function run(io: FlashIo, job: Job, o: RunOptions): Promise<Restore
 async function backUp(io: FlashIo, job: Job, o: RunOptions) {
   if (!job.path) throw new Error("Choose where to save the backup first.");
   // Read again: the radio may have changed while the user was typing.
-  const b = await takeBackup(io, job.id, job.system);
+  const b = await takeBackup(io, job.id, job.system, SAFE_LINK);
   job.backup = b;
   if (!b.identity.held && !o.withoutIdentity) throw new Error(`This radio's identity can't be saved. ${b.identity.why ?? ""} Nothing was changed.`);
   await saveBackup(io, job.path, b, o.pass);
@@ -185,7 +187,7 @@ async function check(io: FlashIo, job: Job, o: RunOptions) {
 }
 
 async function restore(io: FlashIo, job: Job, o: RunOptions) {
-  job.report = await restoreBackup(io, job.id, job.backup!, (p) => o.onStep?.(p));
+  job.report = await restoreBackup(io, job.id, job.backup!, SAFE_LINK, (p) => o.onStep?.(p));
   job.state = job.report.state;
   o.onReopened?.(job.state);
 }

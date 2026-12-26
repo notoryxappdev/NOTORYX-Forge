@@ -22,7 +22,7 @@ import { FleetView } from "./FleetView";
 import { RemoteAdminCard } from "./Remote";
 import { BackupSheet, KeyLossGuard, RestoreSheet, SafeFlashSheet } from "./SafeFlash";
 import { pendingRestore, setPendingRestore } from "./guidedFlash";
-import { keysReplaced } from "./keyGuard";
+import { keysReplaced, openLink } from "./keyGuard";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
@@ -287,8 +287,8 @@ export default function App() {
   };
 
   const openRadios = [
-    ...radios.map((r) => ({ id: r.id, system: "meshtastic" as const, nodeId: r.read.node_id, name: String(r.read.owner.long_name || r.read.node_id) })),
-    ...mc.radios.map((r) => ({ id: r.id, system: "meshcore" as const, nodeId: r.read.node_id, name: r.read.settings.name || r.read.node_id })),
+    ...radios.map((r) => ({ id: r.id, system: "meshtastic" as const, nodeId: r.read.node_id, name: String(r.read.owner.long_name || r.read.node_id), keyRisk: openLink(r.read) })),
+    ...mc.radios.map((r) => ({ id: r.id, system: "meshcore" as const, nodeId: r.read.node_id, name: r.read.settings.name || r.read.node_id, keyRisk: openLink(r.read) })),
   ];
 
   const extra = useMemo(() => radio ? sectionGroups(Object.keys(radio.read.config), Object.keys(radio.read.module_config)) : { config: [], modules: [] }, [radio]);
@@ -480,7 +480,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {backingUp && <BackupSheet system={backingUp.system} id={backingUp.id} onDone={(path, held) => { if (held) setKeySaved(path); }} onClose={() => setBackingUp(null)} />}
+      {backingUp && <BackupSheet system={backingUp.system} id={backingUp.id} risk={openRadios.find((r) => r.id === backingUp.id && r.system === backingUp.system)?.keyRisk} onDone={(path, held) => { if (held) setKeySaved(path); }} onClose={() => setBackingUp(null)} />}
     </div>
   );
 }

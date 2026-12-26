@@ -24,6 +24,15 @@ pub enum Target {
 }
 
 impl Target {
+    /// Whether anyone on the network between here and the radio can read what is
+    /// sent. TCP is a plain socket: neither firmware offers encryption on it. USB
+    /// is a cable. Bluetooth is encrypted once paired, and both firmwares refuse
+    /// unpaired access, except Meshtastic set to pair with no PIN; that shows in
+    /// the radio's settings, so the interface checks it (`openLink` in keyGuard.ts).
+    pub fn crosses_network(&self) -> bool {
+        matches!(self, Target::Tcp { .. })
+    }
+
     pub fn label(&self) -> String {
         match self {
             Target::Serial { port } => port.clone(),
