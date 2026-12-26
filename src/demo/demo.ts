@@ -76,6 +76,7 @@ export async function connect(t: Target) {
   await wait(500);
   const st = restarting.get(id) ?? sample(id, radios.size);
   restarting.delete(id);
+  st.target = t;
   radios.set(id, st);
   log(id, "read", "33 settings sections, 8 channel slots, owner — 0.6 s");
   return { id, state: clone(st) };

@@ -119,7 +119,7 @@ export function ConnectView({ system = "meshtastic", onConnect, onShow, open, bu
   );
 }
 
-export interface OpenRadio { id: string; system: "meshtastic" | "meshcore"; nodeId: string; name: string }
+export interface OpenRadio { id: string; system: "meshtastic" | "meshcore"; nodeId: string; name: string; /** Why its keys could be read on the way, from `openLink`. */ keyRisk?: string | null }
 
 export function SnapshotsView({ nodeId, radios = [], onUse }: { nodeId?: string; radios?: OpenRadio[]; onUse?: (s: SnapshotEntry, targetId: string) => void }) {
   const [list, setList] = useState<SnapshotEntry[]>([]);

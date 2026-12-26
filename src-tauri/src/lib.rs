@@ -608,24 +608,25 @@ fn unknown_sections(forge: State<'_, Forge>, id: String) -> R<Vec<String>> {
 }
 
 /// A MeshCore radio's private key (hex), or None when its firmware won't give it out.
+/// `network_ok`: the user agreed to it crossing the network unencrypted.
 #[tauri::command]
-async fn mc_export_key(forge: State<'_, Forge>, id: String) -> R<Option<String>> {
+async fn mc_export_key(forge: State<'_, Forge>, id: String, network_ok: bool) -> R<Option<String>> {
     if mc_remote_of(&id).is_some() {
         return Ok(None); // never asked for over the air
     }
     let s = mc_session(&forge, &id)?;
-    blocking(move || s.lock().unwrap().export_key()).await
+    blocking(move || s.lock().unwrap().export_key(network_ok)).await
 }
 
 /// Give a MeshCore radio back its own private key, restart it and read it again.
 #[tauri::command]
-async fn mc_import_key(app: AppHandle, forge: State<'_, Forge>, id: String, private_key: String, public_key: String) -> R<meshcore::McState> {
+async fn mc_import_key(app: AppHandle, forge: State<'_, Forge>, id: String, private_key: String, public_key: String, network_ok: bool) -> R<meshcore::McState> {
     if mc_remote_of(&id).is_some() {
         return Err("Connect the radio by USB to put its identity back".into());
     }
     let s = mc_session(&forge, &id)?;
     let log = logger(&app, &id);
-    blocking(move || s.lock().unwrap().import_key(&private_key, &public_key, &log)).await
+    blocking(move || s.lock().unwrap().import_key(&private_key, &public_key, network_ok, &log)).await
 }
 
 /// Kit files hold shared channel keys, so they're written for your eyes only
