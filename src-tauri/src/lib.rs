@@ -1,8 +1,10 @@
 //! NOTORYX Forge: offline radio programmer for Meshtastic and MeshCore.
 
+pub mod backup;
 pub mod ble;
 pub mod esp;
 pub mod firmware;
+pub mod identity;
 pub mod link;
 pub mod meshcore;
 pub mod meshtastic;
@@ -581,6 +583,51 @@ async fn firmware_update(
     .await
 }
 
+// ---------- Backups ----------
+
+#[tauri::command]
+fn backup_save(path: String, text: String) -> R<()> {
+    backup::save(&path, &text).map_err(err)
+}
+
+#[tauri::command]
+fn backup_load(path: String) -> R<String> {
+    backup::load(&path).map_err(err)
+}
+
+/// Whether a private key and a public key belong together.
+#[tauri::command]
+fn key_pair_ok(system: String, private_key: String, public_key: String) -> R<bool> {
+    identity::key_pair_ok(&system, &private_key, &public_key).map_err(err)
+}
+
+/// Parts of a Meshtastic radio that hold settings newer than Forge knows, which a backup can't carry.
+#[tauri::command]
+fn unknown_sections(forge: State<'_, Forge>, id: String) -> R<Vec<String>> {
+    Ok(session(&forge, &id)?.lock().unwrap().unknown_sections())
+}
+
+/// A MeshCore radio's private key (hex), or None when its firmware won't give it out.
+#[tauri::command]
+async fn mc_export_key(forge: State<'_, Forge>, id: String) -> R<Option<String>> {
+    if mc_remote_of(&id).is_some() {
+        return Ok(None); // never asked for over the air
+    }
+    let s = mc_session(&forge, &id)?;
+    blocking(move || s.lock().unwrap().export_key()).await
+}
+
+/// Give a MeshCore radio back its own private key, restart it and read it again.
+#[tauri::command]
+async fn mc_import_key(app: AppHandle, forge: State<'_, Forge>, id: String, private_key: String, public_key: String) -> R<meshcore::McState> {
+    if mc_remote_of(&id).is_some() {
+        return Err("Connect the radio by USB to put its identity back".into());
+    }
+    let s = mc_session(&forge, &id)?;
+    let log = logger(&app, &id);
+    blocking(move || s.lock().unwrap().import_key(&private_key, &public_key, &log)).await
+}
+
 /// Kit files hold shared channel keys, so they're written for your eyes only
 /// (0600 on Mac/Linux) and only with the kit extension, at a path you picked.
 fn kit_path(path: &str) -> R<PathBuf> {
@@ -703,7 +750,13 @@ pub fn run() {
             kit_load,
             firmware_latest,
             firmware_download,
-            firmware_update
+            firmware_update,
+            backup_save,
+            backup_load,
+            key_pair_ok,
+            unknown_sections,
+            mc_export_key,
+            mc_import_key
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOTORYX Forge");

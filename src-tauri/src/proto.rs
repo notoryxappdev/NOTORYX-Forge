@@ -64,6 +64,18 @@ fn unknown_only(original: &DynamicMessage) -> Vec<u8> {
     m.encode_to_vec()
 }
 
+/// Whether a message, or any message inside it, has fields these protobufs don't know.
+pub fn has_unknown(msg: &DynamicMessage) -> bool {
+    fn inside(v: &PValue) -> bool {
+        match v {
+            PValue::Message(m) => has_unknown(m),
+            PValue::List(l) => l.iter().any(inside),
+            _ => false,
+        }
+    }
+    !unknown_only(msg).is_empty() || msg.fields().any(|(_, v)| inside(v))
+}
+
 /// Turn edited JSON back into a message, carrying over any fields of the
 /// original message that Forge doesn't know about. Protobuf merges concatenated
 /// encodings, so appending the unknown-only bytes restores them.
@@ -125,6 +137,11 @@ mod tests {
         let mut bytes = lora.encode_to_vec();
         bytes.extend([0xb8, 0x3e, 0x2a]); // field 999, varint 42
         let original = decode("Config.LoRaConfig", &bytes).unwrap();
+
+        assert!(has_unknown(&original) && !has_unknown(&lora));
+        let mut wrap = new("Config");
+        set_msg(&mut wrap, "lora", original.clone()).unwrap();
+        assert!(has_unknown(&wrap), "found inside another message too");
 
         let mut edited = to_json(&original);
         edited["hop_limit"] = 3.into();
