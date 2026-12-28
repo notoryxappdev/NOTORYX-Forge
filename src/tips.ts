@@ -4,6 +4,10 @@
 export const REGION_NOTE =
   "There is no universal region or radio preset. Check what your device supports and the rules where you are. Forge doesn't decide what is legal.";
 
+/** Asked when an ESP32 board can't be put in update mode over USB. Forge then waits for it. */
+export const BUTTONS_ASK =
+  "Now hold the board's BOOT button (it may be marked USER or PRG), tap RESET (RST), then let go of BOOT. Keep the cable in: Forge carries on by itself.";
+
 /** What to try when a board or radio isn't found, or stops answering. */
 export const CONNECT_TIPS: string[] = [
   "Wait for the device to finish starting, about 30 seconds after plugging it in, then try again.",

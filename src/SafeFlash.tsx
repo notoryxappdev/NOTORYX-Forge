@@ -7,6 +7,7 @@ import { KEY_LOSS, SAFE_LINK } from "./keyGuard";
 import type { McState } from "./mc";
 import { canErase, detect, flashAgain, newJob, run, setPendingRestore, STEPS, type FlashIo, type Job, type Pending, type Step } from "./guidedFlash";
 import { passphraseProblem } from "./share";
+import { BUTTONS_ASK } from "./tips";
 import type { EspProgress, RadioState } from "./types";
 import type { UpdateItem } from "./Update";
 import type { OpenRadio } from "./Views";
@@ -323,6 +324,7 @@ export function SafeFlashSheet({ item, edits, onRunning, onClosed, onReopened, o
   const full = j.mode === "full";
   const at = STEPS.findIndex((s) => s.id === (phase === "failed" && j.at !== "done" ? j.at : step));
   const pct = prog?.stage === "writing" && prog.total ? Math.round((prog.done / prog.total) * 100) : null;
+  const needsButtons = step === "flash" && prog?.stage === "buttons";
   const running = phase === "run" || phase === "look";
   const title = phase === "done" ? "Done. Here's how it went" : phase === "failed" ? (j.touched ? "Stopped part-way" : "Stopped. Nothing was changed") : `Back up, install and restore ${item.name}`;
 
@@ -359,7 +361,7 @@ export function SafeFlashSheet({ item, edits, onRunning, onClosed, onReopened, o
           ))}
         </ol>
       )}
-      {phase === "run" && <p className="sub" role="status" style={{ marginTop: 10 }}>{ask ? <b style={{ color: "var(--heat)" }}>{ask}</b> : step === "check" ? "Waiting for the radio to restart. This can take a minute or two." : "Keep the radio plugged in."}</p>}
+      {phase === "run" && <p className="sub" role="status" style={{ marginTop: 10 }}>{(ask || needsButtons) ? <b style={{ color: "var(--heat)" }}>{ask || BUTTONS_ASK}</b> : step === "check" ? "Waiting for the radio to restart. This can take a minute or two." : "Keep the radio plugged in."}</p>}
 
       {error && <div className="errbox" role="alert" style={{ marginTop: 12 }}>{error}</div>}
       {phase === "failed" && j.touched && <div className="banner" style={{ marginTop: 12 }}>The radio's backup is safe at <span className="mono" style={{ overflowWrap: "anywhere" }}>{j.path}</span>. Try again from here, or open the radio later and choose Restore from backup.</div>}

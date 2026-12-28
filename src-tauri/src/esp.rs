@@ -7,6 +7,8 @@
 
 use std::fs;
 use std::path::Path;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
@@ -15,8 +17,12 @@ use espflash::image_format::Segment;
 use espflash::target::{Chip, ProgressCallbacks};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serialport::SerialPort;
 
 use crate::firmware::verify_file;
+
+const BUTTONS: &str = "Hold the board's BOOT button (it may be marked USER or PRG), tap RESET (RST), then let go of BOOT.";
+const BUTTON_WAIT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,26 +189,104 @@ impl ProgressCallbacks for Progress<'_> {
     fn finish(&mut self, _skipped: bool) {}
 }
 
-fn connect(port: &str) -> Result<Flasher> {
-    let info = serialport::available_ports()
-        .ok()
+const ESPRESSIF_VID: u16 = 0x303a;
+/// The USB port built into the chip. The ESP32-S3's own bootloader always uses it.
+const USB_JTAG_PID: u16 = 0x1001;
+
+/// Every USB serial port, by name. macOS lists each twice; the cu.* one is the one to open.
+fn usb_ports() -> Vec<(String, serialport::UsbPortInfo)> {
+    serialport::available_ports()
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .find(|p| p.port_name == port)
-        .and_then(|p| match p.port_type {
-            serialport::SerialPortType::UsbPort(u) => Some(u),
+        .filter(|p| !p.port_name.starts_with("/dev/tty."))
+        .filter_map(|p| match p.port_type {
+            serialport::SerialPortType::UsbPort(u) => Some((p.port_name, u)),
             _ => None,
         })
-        .unwrap_or(serialport::UsbPortInfo { vid: 0, pid: 0, serial_number: None, manufacturer: None, product: None });
+        .collect()
+}
+
+fn usb_info(port: &str) -> Option<serialport::UsbPortInfo> {
+    usb_ports().into_iter().find(|(n, _)| n == port).map(|(_, u)| u)
+}
+
+/// The firmware runs this board's USB port, so the port disappears in update
+/// mode and the bootloader opens another one.
+fn firmware_usb(u: &serialport::UsbPortInfo) -> bool {
+    u.vid == ESPRESSIF_VID && u.pid != USB_JTAG_PID
+}
+
+/// The bootloader port of the board that had `was`. Both use the chip's address
+/// as the serial number, one with colons and one without. No match on the
+/// serial number means no port: it could be someone else's board.
+fn boot_port(ports: &[(String, serialport::UsbPortInfo)], was: &serialport::UsbPortInfo) -> Option<String> {
+    let id = |u: &serialport::UsbPortInfo| u.serial_number.as_deref().unwrap_or("").replace(':', "").to_uppercase();
+    let want = id(was);
+    ports.iter().find(|(_, u)| !want.is_empty() && u.vid == ESPRESSIF_VID && u.pid == USB_JTAG_PID && id(u) == want).map(|(n, _)| n.clone())
+}
+
+/// Connect, and if the board can't be put in update mode over USB, ask for its
+/// buttons (the "buttons" stage) and wait for its bootloader port.
+fn connect_or_ask(port: &str, cb: &mut dyn FnMut(EspProgress)) -> Result<Flasher> {
+    let was = usb_info(port).filter(firmware_usb);
+    let failed = match connect(port, ResetAfterOperation::NoResetNoStub) {
+        Ok(f) => return Ok(f),
+        // A port another app holds open isn't something the buttons can fix.
+        Err(e) if !e.to_string().contains("into update mode") => return Err(e),
+        Err(e) => e,
+    };
+    let Some(was) = was.filter(|w| w.serial_number.as_deref().is_some_and(|s| !s.is_empty())) else { return Err(failed) };
+    cb(EspProgress { stage: "buttons".into(), step: 0, steps: 0, done: 0, total: 0 });
+    let until = Instant::now() + BUTTON_WAIT;
+    while Instant::now() < until {
+        if let Some(p) = boot_port(&usb_ports(), &was) {
+            // Give the system a moment to finish setting the new port up.
+            sleep(Duration::from_millis(700));
+            cb(EspProgress { stage: "connecting".into(), step: 0, steps: 0, done: 0, total: 0 });
+            return connect(&p, ResetAfterOperation::NoResetNoStub);
+        }
+        sleep(Duration::from_millis(300));
+    }
+    bail!("The board didn't go into update mode. {BUTTONS} Then try again. Nothing was written.")
+}
+
+/// Start the firmware. After the BOOT button was used, the usual restart lands
+/// back in the bootloader; only a watchdog restart makes the chip look at the
+/// button again.
+fn restart(mut f: Flasher) -> Result<()> {
+    let chip = f.chip();
+    let pid = f.connection().usb_pid();
+    if chip == Chip::Esp32s3 && pid == USB_JTAG_PID && chip.can_rtc_wdt_reset(f.connection()).unwrap_or(false) {
+        return chip.rtc_wdt_reset(f.connection()).map_err(|e| anyhow!("{e}"));
+    }
+    // The same line changes as espflash's own hard reset.
+    let mut s = f.into_connection().into_serial();
+    sleep(Duration::from_millis(100));
+    if pid == USB_JTAG_PID {
+        s.write_data_terminal_ready(false)?;
+        sleep(Duration::from_millis(100));
+    }
+    s.write_request_to_send(true)?;
+    if pid == USB_JTAG_PID {
+        s.write_data_terminal_ready(false)?;
+        s.write_request_to_send(true)?;
+    }
+    sleep(Duration::from_millis(100));
+    s.write_request_to_send(false)?;
+    Ok(())
+}
+
+fn connect(port: &str, after: ResetAfterOperation) -> Result<Flasher> {
+    let info = usb_info(port).unwrap_or(serialport::UsbPortInfo { vid: 0, pid: 0, serial_number: None, manufacturer: None, product: None });
     let serial = serialport::new(port, 115_200)
         .flow_control(serialport::FlowControl::None)
         .open_native()
         .with_context(|| format!("Couldn't open {port}. Is another app using it?"))?;
-    let conn = Connection::new(serial, info, ResetAfterOperation::HardReset, ResetBeforeOperation::DefaultReset, 115_200);
+    let conn = Connection::new(serial, info, after, ResetBeforeOperation::DefaultReset, 115_200);
     Flasher::connect(conn, true, true, false, None, Some(460_800)).map_err(|e| {
         anyhow!(
             "Couldn't put the board on {port} into update mode ({e}). \
-             Hold the board's BOOT button, press and release RESET, let go of BOOT, then try again."
+             {BUTTONS} Then try again."
         )
     })
 }
@@ -210,7 +294,7 @@ fn connect(port: &str) -> Result<Flasher> {
 /// Read-only: which chip is on the port and how much flash it has.
 /// (Connecting restarts the board into its bootloader; it's restarted normally after.)
 pub fn identify(port: &str) -> Result<EspResult> {
-    let mut f = connect(port)?;
+    let mut f = connect(port, ResetAfterOperation::HardReset)?;
     let info = f.device_info().map_err(|e| anyhow!("{e}"))?;
     let out = EspResult {
         chip: info.chip.to_string(),
@@ -226,7 +310,7 @@ pub fn identify(port: &str) -> Result<EspResult> {
 /// Copy the board's whole flash to a file (mode 0600), so it can be put back
 /// exactly. Bench use: it holds the radio's keys.
 pub fn backup(port: &str, out: &Path) -> Result<EspResult> {
-    let mut f = connect(port)?;
+    let mut f = connect(port, ResetAfterOperation::HardReset)?;
     let info = f.device_info().map_err(|e| anyhow!("{e}"))?;
     let size = info.flash_size.size();
     f.read_flash(0, size, 0x1000, 64, out.to_path_buf()).map_err(|e| anyhow!("Reading the flash failed: {e}"))?;
@@ -243,7 +327,7 @@ pub fn backup(port: &str, out: &Path) -> Result<EspResult> {
 /// Write a whole-flash backup back at address 0.
 pub fn restore(port: &str, image: &Path, cb: &mut dyn FnMut(EspProgress)) -> Result<EspResult> {
     let data = fs::read(image)?;
-    let mut f = connect(port)?;
+    let mut f = connect(port, ResetAfterOperation::HardReset)?;
     let info = f.device_info().map_err(|e| anyhow!("{e}"))?;
     if data.len() as u32 != info.flash_size.size() {
         bail!("That backup is {} bytes but the board's flash is {} bytes.", data.len(), info.flash_size.size());
@@ -263,18 +347,16 @@ pub fn flash(pack_root: &Path, port: &str, plan: &EspPlan, cb: &mut dyn FnMut(Es
         blobs.push(fs::read(&p)?);
     }
     cb(EspProgress { stage: "connecting".into(), step: 0, steps: plan.steps.len(), done: 0, total: 0 });
-    let mut f = connect(port)?;
+    let mut f = connect_or_ask(port, cb)?;
     let info = f.device_info().map_err(|e| anyhow!("{e}"))?;
     let have = info.chip.to_string();
     if !plan.chip.is_empty() && have != plan.chip {
-        let chip = f.chip();
-        let _ = f.connection().reset_after(true, chip);
+        let _ = restart(f);
         bail!("This firmware is for an {} but the board on {port} is an {have}. Nothing was written.", plan.chip);
     }
     let flash_bytes = info.flash_size.size();
     if plan.needs_flash > flash_bytes {
-        let chip = f.chip();
-        let _ = f.connection().reset_after(true, chip);
+        let _ = restart(f);
         bail!(
             "This firmware needs {} MB of flash but the board has {} MB, so it's probably for a different board. Nothing was written.",
             plan.needs_flash.div_ceil(1 << 20),
@@ -285,7 +367,7 @@ pub fn flash(pack_root: &Path, port: &str, plan: &EspPlan, cb: &mut dyn FnMut(Es
         cb(EspProgress { stage: "erasing".into(), step: 0, steps: plan.steps.len(), done: 0, total: 0 });
         f.erase_flash().map_err(|e| anyhow!("Erase failed: {e}"))?;
     }
-    // All parts in one call: espflash restarts the board when a call finishes.
+    // One call, so the parts are counted together.
     let segments: Vec<Segment> = plan.steps.iter().zip(&blobs).map(|(s, d)| Segment::new(s.addr, d)).collect();
     let steps = plan.steps.len();
     {
@@ -293,8 +375,9 @@ pub fn flash(pack_root: &Path, port: &str, plan: &EspPlan, cb: &mut dyn FnMut(Es
         f.write_bins_to_flash(&segments, &mut pr)
             .map_err(|e| anyhow!("Writing the firmware failed: {e}. Try again; the board isn't harmed by a retry."))?;
     }
-    // write_bins_to_flash has already restarted the board into the new firmware.
     cb(EspProgress { stage: "restarting".into(), step: steps, steps, done: 0, total: 0 });
+    // Everything is written and checked, so a failed restart isn't a failed install.
+    let _ = restart(f);
     Ok(EspResult { chip: have, flash_bytes, mac: info.mac_address.map(|m| m.to_string()), written: plan.steps.len() })
 }
 
@@ -317,6 +400,25 @@ mod tests {
                 {"file": "ota.bin", "part": "app1", "size": 50, "sha256": "4"}
             ]
         })
+    }
+
+    fn usb(vid: u16, pid: u16, serial: &str) -> serialport::UsbPortInfo {
+        serialport::UsbPortInfo { vid, pid, serial_number: (!serial.is_empty()).then(|| serial.into()), manufacturer: None, product: None }
+    }
+
+    #[test]
+    fn finds_the_same_board_again_in_update_mode() {
+        // As a Heltec Wireless Tracker V2 shows up: running, then in its bootloader.
+        let was = usb(0x303a, 0x0002, "A0B1C2D3E4F5");
+        assert!(firmware_usb(&was));
+        assert!(!firmware_usb(&usb(0x303a, 0x1001, "A0:B1:C2:D3:E4:F5")));
+        assert!(!firmware_usb(&usb(0x10c4, 0xea60, "0001")));
+        let other = ("other".to_string(), usb(0x303a, 0x1001, "A0:B1:C2:D3:E4:00"));
+        let boot = ("boot".to_string(), usb(0x303a, 0x1001, "A0:B1:C2:D3:E4:F5"));
+        assert_eq!(boot_port(&[("app".into(), was.clone()), other.clone()], &was), None);
+        assert_eq!(boot_port(&[other.clone(), boot], &was).as_deref(), Some("boot"));
+        // A board without a serial number never matches another.
+        assert_eq!(boot_port(&[other], &usb(0x303a, 0x0002, "")), None);
     }
 
     #[test]

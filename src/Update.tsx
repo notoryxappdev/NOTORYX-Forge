@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, onFlash, onPackDownload, type PackDownload } from "./api";
 import type { McState } from "./mc";
+import { BUTTONS_ASK } from "./tips";
 import type { EspProgress, FirmwareTarget, Pack, RadioState } from "./types";
 import { choosePacks, compareVersions, isMatch, newerFirmware, remember, type Latest, type NoMatch, type UpdateMatch } from "./updates";
 
@@ -158,6 +159,8 @@ export function UpdateSheet({ items, onClosed, onReopened, onClose }: {
   const [cur, setCur] = useState("");
   const set = (id: string, s: Step) => setSteps((x) => ({ ...x, [id]: s }));
   useEffect(() => onFlash((p: EspProgress) => {
+    if (cur && p.stage === "buttons") setSteps((x) => ({ ...x, [cur]: { state: "reset", msg: BUTTONS_ASK } }));
+    if (cur && p.stage === "connecting") setSteps((x) => ({ ...x, [cur]: { state: "updating", msg: "Putting the board in update mode…" } }));
     if (cur && p.stage === "writing" && p.total) setSteps((x) => ({ ...x, [cur]: { state: "updating", msg: "Writing the update", pct: Math.round((p.done / p.total) * 100) } }));
   }), [cur]);
 

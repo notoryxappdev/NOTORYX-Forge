@@ -140,6 +140,6 @@ export interface EspStep { file: string; sha256: string; size: number; addr: num
 
 export interface EspPlan { chip: string; erase: boolean; steps: EspStep[]; needs_flash: number }
 
-export interface EspProgress { stage: "connecting" | "erasing" | "writing" | "checking" | "restarting"; step: number; steps: number; done: number; total: number }
+export interface EspProgress { stage: "connecting" | "buttons" | "erasing" | "writing" | "checking" | "restarting"; step: number; steps: number; done: number; total: number }
 
 export interface EspResult { chip: string; flash_bytes: number; mac?: string | null; written: number }
