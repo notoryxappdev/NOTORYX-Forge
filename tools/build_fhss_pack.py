@@ -141,7 +141,6 @@ def main() -> None:
         "Experimental firmware: MeshCore changed by NOTORYX to add frequency hopping. It is not an official MeshCore release,\n"
         "and NOTORYX isn't made by or affiliated with MeshCore.\n\n"
         "MeshCore is MIT licensed; see MeshCore-MIT.txt. Its source: https://github.com/meshcore-dev/MeshCore\n"
-        "The source with the hopping changes: https://github.com/notoryxappdev/NOTORYX-FHSS-Firmware\n"
     ).encode()
     with zipfile.ZipFile(args.out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for rel, data in sorted(files.items()):
