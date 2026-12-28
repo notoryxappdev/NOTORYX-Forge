@@ -36,4 +36,4 @@ jobs:
           cargo run -q --manifest-path src-tauri/Cargo.toml --example dump_schema > /tmp/schema.json
           python3 -c "import json,sys; a=json.load(open('/tmp/schema.json')); b=json.load(open('src/demo/schema.json')); sys.exit(0 if a==b else 'src/demo/schema.json is stale: run the dump_schema example')"
       - name: Firmware pack builder parses
-        run: python3 -I -m py_compile tools/build_firmware_pack.py
+        run: python3 -I -m py_compile tools/build_firmware_pack.py tools/build_fhss_pack.py

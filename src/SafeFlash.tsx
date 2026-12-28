@@ -7,7 +7,7 @@ import { KEY_LOSS, SAFE_LINK } from "./keyGuard";
 import type { McState } from "./mc";
 import { canErase, detect, flashAgain, newJob, run, setPendingRestore, STEPS, type FlashIo, type Job, type Pending, type Step } from "./guidedFlash";
 import { passphraseProblem } from "./share";
-import type { EspProgress, Pack, RadioState } from "./types";
+import type { EspProgress, RadioState } from "./types";
 import type { UpdateItem } from "./Update";
 import type { OpenRadio } from "./Views";
 
@@ -264,15 +264,15 @@ export function RestoreSheet({ radios, pending, onRunning, onRestored, onClose }
 }
 
 /** Detect, back up, flash, check, restore, verify: one radio, one button. */
-export function SafeFlashSheet({ item, pack, edits, onRunning, onClosed, onReopened, onRestoreFile, onClose }: {
-  item: UpdateItem; pack: Pack; edits: number;
+export function SafeFlashSheet({ item, edits, onRunning, onClosed, onReopened, onRestoreFile, onClose }: {
+  item: UpdateItem; edits: number;
   onRunning: (on: boolean) => void;
   onClosed: () => void;
   onReopened: (id: string, st: AnyState) => void;
   onRestoreFile: () => void;
   onClose: () => void;
 }) {
-  const job = useRef<Job>(newJob({ id: item.id, port: item.id, system: item.system, match: item.match, packRoot: pack.root }));
+  const job = useRef<Job>(newJob({ id: item.id, port: item.id, system: item.system, match: item.match, packRoot: item.match.packRoot }));
   const [, draw] = useState(0);
   const [phase, setPhase] = useState<"look" | "ready" | "run" | "failed" | "done">("look");
   const [step, setStep] = useState<Step>("detect");

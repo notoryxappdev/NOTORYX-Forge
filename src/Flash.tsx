@@ -17,7 +17,18 @@ const STAGE: Record<EspProgress["stage"], string> = {
   restarting: "Restarting the board…",
 };
 
-export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; system: "meshtastic" | "meshcore"; target: FirmwareTarget; onClose: () => void }) {
+/** Said wherever NOTORYX FHSS is about to go on a radio. */
+export function FhssNotice() {
+  return (
+    <div className="banner" role="note" style={{ marginBottom: 12 }}>
+      <b>Experimental firmware, not an official MeshCore release.</b>
+      <div style={{ marginTop: 4 }}>A radio that has never hopped stays on its normal frequency until you turn frequency hopping on. While it hops, it can't hear normal MeshCore radios and they can't hear it, so move your whole group together.</div>
+      <div style={{ marginTop: 4 }}>To go back, turn hopping off, then install MeshCore from the Firmware tab.</div>
+    </div>
+  );
+}
+
+export function EspFlashSheet({ pack, system, target, fhss = false, onClose }: { fhss?: boolean; pack: Pack; system: "meshtastic" | "meshcore"; target: FirmwareTarget; onClose: () => void }) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [looked, setLooked] = useState(false);
   const [port, setPort] = useState("");
@@ -66,7 +77,8 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
   return (<>
     <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="esp-h" onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}>
       <div className="modal" style={{ width: "min(620px, 100%)" }}>
-        <h2 id="esp-h">Install {system === "meshtastic" ? "Meshtastic" : "MeshCore"} on a {name}</h2>
+        <h2 id="esp-h">Install {fhss ? "NOTORYX FHSS" : system === "meshtastic" ? "Meshtastic" : "MeshCore"} on a {name}</h2>
+        {fhss && <FhssNotice />}
         <p className="sub" style={{ margin: "0 0 12px" }}>Over USB. Every file's checksum is checked before the board is touched, and Forge stops if the board's chip or flash size doesn't match this firmware.</p>
 
         <div className="lbl">Board's port</div>
@@ -85,7 +97,7 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
         <div className="espmodes">
           <label className={`espport${mode === "update" ? " on" : ""}`}>
             <input type="radio" name="esp-mode" checked={mode === "update"} onChange={() => setMode("update")} disabled={!!busy} />
-            <span><b>Update</b><br /><span className="sub">Writes only the app. The radio keeps its settings, keys and node list. Use this when the board already runs {system === "meshtastic" ? "Meshtastic" : "MeshCore"}.</span></span>
+            <span><b>Update</b><br /><span className="sub">Writes only the app. The radio keeps its settings, keys and node list. Use this when the board already runs {system === "meshtastic" ? "Meshtastic" : fhss ? "MeshCore or NOTORYX FHSS" : "MeshCore"}.</span></span>
           </label>
           <label className={`espport${mode === "full" ? " on" : ""}`}>
             <input type="radio" name="esp-mode" checked={mode === "full"} onChange={() => setMode("full")} disabled={!!busy} />

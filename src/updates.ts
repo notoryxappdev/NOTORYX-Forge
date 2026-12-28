@@ -9,9 +9,24 @@ export function versionNums(v: string): number[] {
   return m ? m[1].split(".").map(Number).slice(0, 3) : [];
 }
 
-/** -1 if a is older than b, 0 if the same release, 1 if newer. */
+/** The NOTORYX hopping part of a version: "v1.19.0-fhss3.3-ui1" -> [3, 3]. Empty on official firmware. */
+export function fhssNums(v: string): number[] {
+  const m = v.match(/-fhss(\d+(?:\.\d+)*)/i);
+  return m ? m[1].split(".").map(Number) : [];
+}
+/** Whether a radio runs the NOTORYX FHSS firmware instead of an official release. */
+export const isFhssVersion = (v: string) => fhssNums(v).length > 0;
+export const isFhssPack = (p: Pack) => p.manifest.edition === "notoryx-fhss";
+
+/** The packs Forge uses: the newest official one and the newest NOTORYX FHSS one, never mixed. `all` is newest first. */
+export function choosePacks(all: Pack[]): { official: Pack | null; fhss: Pack | null } {
+  return { official: all.find((p) => !p.manifest.edition) ?? null, fhss: all.find(isFhssPack) ?? null };
+}
+
+/** -1 if a is older than b, 0 if the same release, 1 if newer. A hopping build never equals the official release it's based on. */
 export function compareVersions(a: string, b: string): number {
-  const x = versionNums(a), y = versionNums(b);
+  const parts = (v: string) => { const n = versionNums(v), h = fhssNums(v); return h.length ? [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0, ...h] : n; };
+  const x = parts(a), y = parts(b);
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const d = (x[i] ?? 0) - (y[i] ?? 0);
     if (d) return d < 0 ? -1 : 1;
@@ -30,6 +45,10 @@ export interface UpdateMatch {
   available: string;
   status: UpdateStatus;
   how: UpdateHow;
+  /** The pack the build is in. */
+  packRoot: string;
+  /** The build is NOTORYX FHSS, not an official release. */
+  fhss: boolean;
 }
 
 /** Why a radio has no one-click update, in words for the user. */
@@ -52,17 +71,17 @@ function statusOf(installed: string, available: string): UpdateStatus {
 
 const systemIn = (pack: Pack | null, s: "meshtastic" | "meshcore"): FirmwareSystem | undefined => pack?.manifest.systems.find((x) => x.system === s);
 
-function result(system: "meshtastic" | "meshcore", t: FirmwareTarget, installed: string, available: string): UpdateMatch | NoMatch {
+function result(system: "meshtastic" | "meshcore", t: FirmwareTarget, installed: string, available: string, pack: Pack): UpdateMatch | NoMatch {
   const how = howFor(t);
   if (!how) return { reason: `Forge can't update the ${t.name ?? t.board} by itself. Use the board maker's tool.` };
   if (t.board.toLowerCase() === "rak11200") return { reason: "Forge doesn't flash the RAK11200 (it needs its case opened and a boot jumper)." };
-  return { system, target: t, installed, available, status: statusOf(installed, available), how };
+  return { system, target: t, installed, available, status: statusOf(installed, available), how, packRoot: pack.root, fhss: isFhssPack(pack) };
 }
 
 /** Meshtastic radios report the exact build they run (pio_env), so the match is exact. */
 export function matchMeshtastic(st: RadioState, pack: Pack | null, remembered?: string | null): UpdateMatch | NoMatch {
   const sys = systemIn(pack, "meshtastic");
-  if (!sys) return { reason: "No Meshtastic firmware in Forge's pack." };
+  if (!pack || !sys) return { reason: "No Meshtastic firmware in Forge's pack." };
   const installed = String(st.metadata.firmware_version ?? "");
   const pio = String(st.my_info.pio_env ?? "");
   let t = pio ? sys.targets.find((x) => x.board === pio) : undefined;
@@ -74,7 +93,7 @@ export function matchMeshtastic(st: RadioState, pack: Pack | null, remembered?: 
     else if (same.length > 1) return { reason: "More than one firmware build fits this radio. Pick one.", candidates: same };
   }
   if (!t) return { reason: pio ? `Forge's pack has no Meshtastic ${sys.version} build for ${pio}.` : "The radio didn't say which board it is." };
-  return result("meshtastic", t, installed, sys.version);
+  return result("meshtastic", t, installed, sys.version, pack);
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -87,6 +106,9 @@ export function mcVariant(st: McState, via?: Target | null): string | null {
 }
 
 const variantFits = (v: string | undefined, want: string) => !!v && (v === want || v.endsWith(`_${want}`));
+
+/** How well a build fits the board name a radio reports. Builds that list their exact names only fit those. */
+const targetScore = (t: FirmwareTarget, reported: string) => (t.reports ? (t.reports.some((r) => norm(r) === norm(reported)) ? 3 : 0) : boardScore(t.board, reported));
 
 /** How well a pack board name fits the board name a MeshCore radio reports. */
 export function boardScore(packBoard: string, reported: string): number {
@@ -101,24 +123,30 @@ export function boardScore(packBoard: string, reported: string): number {
  * MeshCore radios report a free-text board name, so a match is only taken
  * without asking when exactly one build fits exactly. `remembered` is the
  * build picked for this radio before ("board|variant").
+ *
+ * A radio on NOTORYX FHSS is only ever matched to the NOTORYX FHSS pack, and
+ * any other radio only to the official one, so an update never switches firmware.
  */
-export function matchMeshCore(st: McState, pack: Pack | null, remembered?: string | null): UpdateMatch | NoMatch {
+export function matchMeshCore(st: McState, official: Pack | null, remembered?: string | null, fhss: Pack | null = null): UpdateMatch | NoMatch {
+  const hops = isFhssVersion(st.firmware);
+  const pack = hops ? fhss : official;
   const sys = systemIn(pack, "meshcore");
-  if (!sys) return { reason: "No MeshCore firmware in Forge's pack." };
+  if (hops && !sys) return { reason: "This radio runs NOTORYX FHSS firmware. Import the NOTORYX FHSS pack on the Firmware tab to update it." };
+  if (!pack || !sys) return { reason: "No MeshCore firmware in Forge's pack." };
   const want = mcVariant(st, st.target);
   if (!want) return { reason: `Forge doesn't update MeshCore ${st.kind} firmware yet.` };
   if (remembered) {
     const [board, variant] = remembered.split("|");
     const t = sys.targets.find((x) => x.board === board && x.variant === variant);
-    if (t) return result("meshcore", t, st.firmware, sys.version);
+    if (t) return result("meshcore", t, st.firmware, sys.version, pack);
   }
   const fits = sys.targets.filter((t) => variantFits(t.variant, want));
-  const scored = fits.map((t) => ({ t, s: boardScore(t.board, st.board) })).filter((x) => x.s > 0);
+  const scored = fits.map((t) => ({ t, s: targetScore(t, st.board) })).filter((x) => x.s > 0);
   const best = Math.max(0, ...scored.map((x) => x.s));
   const top = scored.filter((x) => x.s === best).map((x) => x.t);
   // Only skip the question when nothing else fits as well: a board can have
   // special builds (pocket, tft...) that report the same board name.
-  if (best === 3 && top.length === 1) return result("meshcore", top[0], st.firmware, sys.version);
+  if (best === 3 && top.length === 1) return result("meshcore", top[0], st.firmware, sys.version, pack);
   const candidates = (top.length ? top : fits).sort((a, b) => a.board.localeCompare(b.board) || (a.variant ?? "").localeCompare(b.variant ?? ""));
   return { reason: `Pick the firmware build for this ${st.board || "radio"} once; Forge remembers it.`, candidates };
 }

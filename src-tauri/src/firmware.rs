@@ -159,18 +159,28 @@ pub fn flash_uf2(pack_root: &Path, rel: &str, sha: &str, drive: &Path) -> Result
     }
 }
 
+/// Top folders a pack zip may use. The NOTORYX FHSS pack has its own, so a
+/// Forge that can't keep the two apart refuses it.
+const PACK_FOLDERS: [&str; 2] = ["firmware", "notoryx-fhss"];
+
 /// Unpack a firmware pack zip into `dest/<pack id>/` after checking every file.
 pub fn import_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf> {
     let f = fs::File::open(zip_path).context("open firmware pack")?;
     let mut z = zip::ZipArchive::new(f).context("That file isn't a firmware pack (not a zip)")?;
+    let folder = PACK_FOLDERS
+        .into_iter()
+        .find(|f| z.index_for_name(&format!("{f}/manifest.json")).is_some())
+        .ok_or_else(|| anyhow!("That zip has no firmware/manifest.json, so it isn't a Forge firmware pack"))?;
     let manifest: Value = {
-        let mut m = z
-            .by_name("firmware/manifest.json")
-            .map_err(|_| anyhow!("That zip has no firmware/manifest.json, so it isn't a Forge firmware pack"))?;
+        let mut m = z.by_name(&format!("{folder}/manifest.json"))?;
         let mut s = String::new();
         m.read_to_string(&mut s)?;
         serde_json::from_str(&s)?
     };
+    // The folder and the label inside must agree, or one pack could pose as the other.
+    if (folder == "notoryx-fhss") != (manifest["edition"] == "notoryx-fhss") {
+        bail!("That firmware pack is labelled wrongly, so Forge won't use it.");
+    }
     let id = manifest["id"].as_str().unwrap_or("pack").replace(['/', '\\', '.'], "_");
     let root = dest.join(&id);
     let tmp = dest.join(format!(".{id}.importing"));
@@ -179,7 +189,7 @@ pub fn import_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf> {
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
         let Some(name) = e.enclosed_name() else { continue };
-        let Ok(rel) = name.strip_prefix("firmware") else { continue };
+        let Ok(rel) = name.strip_prefix(folder) else { continue };
         let out = tmp.join(rel);
         if e.is_dir() {
             fs::create_dir_all(&out)?;
@@ -245,6 +255,44 @@ mod tests {
         describe_boards(&d, &mut m);
         assert_eq!(m["systems"][0]["targets"][0]["hw_model_slug"], "TRACKER_T1000_E");
         assert_eq!(m["systems"][0]["targets"][0]["requires_dfu"], true);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn zip_with(folder: &str, edition: Option<&str>) -> Vec<u8> {
+        use std::io::Write;
+        let mut m = serde_json::json!({"id": "test-pack", "created": "2026-12-27", "systems": [{"system": "meshcore", "targets": [{"files": [
+            {"file": "a.bin", "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}]}]}]});
+        if let Some(e) = edition {
+            m["edition"] = Value::from(e);
+        }
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file(format!("{folder}/manifest.json"), o).unwrap();
+        z.write_all(m.to_string().as_bytes()).unwrap();
+        z.start_file(format!("{folder}/a.bin"), o).unwrap();
+        z.write_all(b"hello").unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn imports_official_and_fhss_packs_but_not_mislabelled_ones() {
+        let d = std::env::temp_dir().join(format!("forge-import-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let zip = d.join("p.zip");
+        for (folder, edition, ok) in [
+            ("firmware", None, true),
+            ("notoryx-fhss", Some("notoryx-fhss"), true),
+            ("firmware", Some("notoryx-fhss"), false),
+            ("notoryx-fhss", None, false),
+            ("other", None, false),
+        ] {
+            fs::write(&zip, zip_with(folder, edition)).unwrap();
+            let r = import_zip(&zip, &d.join("packs"));
+            assert_eq!(r.is_ok(), ok, "{folder} {edition:?}: {r:?}");
+            if let Ok(root) = r {
+                assert_eq!(fs::read(root.join("a.bin")).unwrap(), b"hello");
+            }
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

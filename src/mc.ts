@@ -25,6 +25,8 @@ export interface McState {
   lon?: number | null;
   ble_pin?: number | null;
   max_tx?: number | null;
+  /** NOTORYX FHSS 3.3+: "off", or the check code of the hopping key in use. The radio never shows the key itself. */
+  hop_key?: string | null;
 }
 
 export interface McPlan {

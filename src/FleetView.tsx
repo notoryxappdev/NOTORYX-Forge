@@ -4,13 +4,14 @@ import { ChangeList } from "./ChangeList";
 import { cardsHtml, type Card } from "./share";
 import type { Change, RadioState } from "./types";
 import type { McState } from "./mc";
+import { isFhssVersion } from "./updates";
 import { buildFleet, compareMc, compareMt, detailsMc, detailsMt, fleetCsv, hoppingRollout, loadNotes, saveNotes, updateDue, type Details, type FleetRow, type Note } from "./fleet";
 
 type Loaded = { d: Details; mt?: RadioState; mc?: McState };
 const EMPTY: Note = { owner: "", place: "", notes: "" };
 
 /** Every radio Forge has read, from the snapshots on this computer. */
-export function FleetView({ packVersions }: { packVersions: { meshtastic?: string; meshcore?: string } }) {
+export function FleetView({ packVersions }: { packVersions: { meshtastic?: string; meshcore?: string; fhss?: string } }) {
   const [rows, setRows] = useState<FleetRow[] | null>(null);
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [notes, setNotes] = useState<Record<string, Note>>(loadNotes);
@@ -39,7 +40,9 @@ export function FleetView({ packVersions }: { packVersions: { meshtastic?: strin
   }, [rows]);
 
   const setNote = (key: string, patch: Partial<Note>) => setNotes((n) => { const next = { ...n, [key]: { ...EMPTY, ...n[key], ...patch } }; saveNotes(next); return next; });
-  const due = (r: FleetRow) => updateDue(loaded[r.key]?.d.firmware ?? "", packVersions[r.system]);
+  // A radio on NOTORYX FHSS is only compared with the NOTORYX FHSS pack.
+  const packVersion = (r: FleetRow) => packVersions[isFhssVersion(loaded[r.key]?.d.firmware ?? "") ? "fhss" : r.system];
+  const due = (r: FleetRow) => updateDue(loaded[r.key]?.d.firmware ?? "", packVersion(r));
   const shown = useMemo(() => (rows ?? []).filter((r) => {
     if (!q.trim()) return true;
     const d = loaded[r.key]?.d; const n = notes[r.key];
@@ -124,7 +127,7 @@ export function FleetView({ packVersions }: { packVersions: { meshtastic?: strin
                 <td><button className="linkish" onClick={() => setOpen(open === r.key ? "" : r.key)} aria-expanded={open === r.key}><b>{r.name || "Unnamed"}</b></button>
                   <div className="mono" style={{ fontSize: 11 }}>{r.nodeId} · {r.system === "meshcore" ? "MeshCore" : "Meshtastic"}</div></td>
                 <td>{d?.hardware || "—"}</td>
-                <td>{d?.firmware || "—"}{due(r) && <> <span className="pill heat" title={`The firmware pack has ${packVersions[r.system]}`}>update</span></>}</td>
+                <td>{d?.firmware || "—"}{due(r) && <> <span className="pill heat" title={`The firmware pack has ${packVersion(r)}`}>update</span></>}</td>
                 <td>{d?.role || "—"}</td>
                 <td>{[n.owner, n.place].filter(Boolean).join(" · ") || <span className="sub">add</span>}</td>
                 <td title={`First read ${new Date(r.firstSeen).toLocaleString()} · ${r.reads} read${r.reads === 1 ? "" : "s"}`}>{new Date(r.latest.read_at).toLocaleDateString()}</td>

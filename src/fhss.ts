@@ -91,6 +91,10 @@ export function fhssText(f: Fhss): string {
   return !f.on ? "off" : f.mode === "auto" ? planText(f.plan) : `${planText(f.plan)} ${f.mode}`;
 }
 
+/** A new random hopping key: 32 hex digits. */
+export const newHopKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const hopKeyOk = (k: string) => /^[0-9a-f]{32}$/i.test(k.trim());
+
 /** Width of each channel's share of the band in Hz; with even spacing, the distance between channels. */
 export const spacingHz = (p: FhssPlan) => Math.floor(((p.highKhz - p.lowKhz) * 1000) / p.count);
 /** Seconds to visit every channel once. */
