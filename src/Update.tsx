@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api, onFlash, onPackDownload, type PackDownload } from "./api";
 import type { McState } from "./mc";
 import type { EspProgress, FirmwareTarget, Pack, RadioState } from "./types";
-import { compareVersions, isMatch, newerFirmware, nothingDue, remember, statusLabel, type Latest, type NoMatch, type UpdateMatch } from "./updates";
+import { choosePacks, compareVersions, isMatch, newerFirmware, nothingDue, remember, statusLabel, type Latest, type NoMatch, type UpdateMatch } from "./updates";
 
 const MB = (n: number) => `${Math.round(n / 1048576)} MB`;
 const sysName = (s: string) => (s === "meshtastic" ? "Meshtastic" : "MeshCore");
+/** What a radio's matched firmware is called. */
+const fwName = (system: string, m: UpdateMatch) => (m.fhss ? "NOTORYX FHSS" : sysName(system));
 const CHECK_KEY = "forge.checkFirmware";
 
 export function checkingEnabled(): boolean {
@@ -16,7 +18,7 @@ export function checkingEnabled(): boolean {
 
 /** The firmware pack Forge uses, plus the newest one online. */
 export function useFirmware() {
-  const [pack, setPack] = useState<Pack | null>(null);
+  const [{ official: pack, fhss }, setPacks] = useState<{ official: Pack | null; fhss: Pack | null }>({ official: null, fhss: null });
   const [latest, setLatest] = useState<Latest | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState("");
@@ -25,7 +27,7 @@ export function useFirmware() {
   const [downloadError, setDownloadError] = useState("");
   const [dismissed, setDismissed] = useState(false);
 
-  const reload = useCallback(() => api.firmwarePacks().then((p) => setPack(p[0] ?? null)).catch(() => setPack(null)), []);
+  const reload = useCallback(() => api.firmwarePacks().then((p) => setPacks(choosePacks(p))).catch(() => setPacks({ official: null, fhss: null })), []);
   const check = useCallback(async () => {
     setChecking(true); setCheckError("");
     try { setLatest(await api.firmwareLatest()); } catch (e) { setCheckError(String(e)); } finally { setChecking(false); }
@@ -46,7 +48,7 @@ export function useFirmware() {
     try { await api.firmwareDownload(latest); await reload(); }
     catch (e) { setDownloadError(String(e)); setDownload(null); }
   };
-  return { pack, reload, latest, newer, check, checking, checkError, enabled, setEnabled, download, downloadError, get, dismissed, dismiss: () => setDismissed(true) };
+  return { pack, fhss, reload, latest, newer, check, checking, checkError, enabled, setEnabled, download, downloadError, get, dismissed, dismiss: () => setDismissed(true) };
 }
 export type FirmwareApi = ReturnType<typeof useFirmware>;
 
@@ -116,7 +118,7 @@ export function FirmwareStatus({ system, nodeId, match, onUpdate, onSafe, onPick
   if (match.status === "custom") {
     return <><p className="sub" style={{ margin: "8px 0 0" }}><b>Custom firmware</b> (<span className="mono">{match.installed}</span>). Forge doesn't offer updates for it: the official {match.available} would replace it, along with anything it adds.</p>{safe}</>;
   }
-  return <><p className="sub" style={{ margin: "8px 0 0" }}>{match.status === "current" ? `✓ Up to date with Forge's firmware pack (${match.available}).` : match.status === "radio-newer" ? `The radio runs newer firmware than Forge's pack (${match.available}).` : "Forge couldn't tell which firmware version the radio runs."}</p>{safe}</>;
+  return <><p className="sub" style={{ margin: "8px 0 0" }}>{match.status === "current" ? `✓ Up to date with Forge's ${match.fhss ? "NOTORYX FHSS" : "firmware"} pack (${match.available}).` : match.status === "radio-newer" ? `The radio runs newer firmware than Forge's pack (${match.available}).` : "Forge couldn't tell which firmware version the radio runs."}</p>{safe}</>;
 }
 
 export interface UpdateItem {
@@ -146,8 +148,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Update one or more open radios, one after another. Each radio is closed,
  * updated, waited for, opened again and checked: new version, same settings.
  */
-export function UpdateSheet({ pack, items, onClosed, onReopened, onClose }: {
-  pack: Pack; items: UpdateItem[];
+export function UpdateSheet({ items, onClosed, onReopened, onClose }: {
+  items: UpdateItem[];
   onClosed: (it: UpdateItem) => void;
   onReopened: (it: UpdateItem, state: RadioState | McState) => void;
   onClose: () => void;
@@ -180,7 +182,7 @@ export function UpdateSheet({ pack, items, onClosed, onReopened, onClose }: {
     setCur(it.id);
     set(it.id, { state: "updating", msg: it.match.how === "esp" ? "Putting the board in update mode…" : "Asking the radio to switch to update mode…" });
     const t = it.match.target;
-    const r = await api.firmwareUpdate(it.id, it.system, pack.root, t.board, t.variant ?? null);
+    const r = await api.firmwareUpdate(it.id, it.system, it.match.packRoot, t.board, t.variant ?? null);
     onClosed(it);
     if (r.method === "needs_reset") {
       set(it.id, { state: "reset", msg: `Double-tap the reset button on ${it.name} now. Forge is watching for its update drive.` });
@@ -190,7 +192,7 @@ export function UpdateSheet({ pack, items, onClosed, onReopened, onClose }: {
       while (!drive && Date.now() < until) { drive = (await api.uf2Drives())[0] ?? null; if (!drive) await wait(1000); }
       if (!drive) throw new Error("No board in update mode showed up. Double-tap reset and use the Firmware tab, or try again.");
       set(it.id, { state: "updating", msg: `Copying the update to ${drive.name}…` });
-      await api.flashUf2(pack.root, uf2.file, uf2.sha256, drive.path);
+      await api.flashUf2(it.match.packRoot, uf2.file, uf2.sha256, drive.path);
     }
     set(it.id, { state: "restarting", msg: "Waiting for the radio to restart and opening it again…" });
     const st = await reopen(it, r.port);
@@ -224,7 +226,7 @@ export function UpdateSheet({ pack, items, onClosed, onReopened, onClose }: {
               <div key={it.id} className={`upitem ${s?.state ?? ""}`}>
                 {!running && !finished && items.length > 1 && <input type="checkbox" aria-label={`Update ${it.name}`} checked={!!chosen[it.id]} onChange={(e) => setChosen((c) => ({ ...c, [it.id]: e.target.checked }))} />}
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div><b>{it.name}</b> <span className="sub">· {sysName(it.system)} · {it.match.target.name ?? it.match.target.board}</span></div>
+                  <div><b>{it.name}</b> <span className="sub">· {fwName(it.system, it.match)} · {it.match.target.name ?? it.match.target.board}</span></div>
                   <div className="mono sub">{it.match.installed || "unknown"} → {it.match.available} · {it.match.how === "esp" ? "over USB" : "update drive"}</div>
                   {s?.msg && <div className={s.state === "failed" ? "bad" : s.state === "reset" ? "heat" : "sub"} style={{ marginTop: 4 }}>{s.msg}</div>}
                   {s?.state === "updating" && s.pct !== undefined && <div className="bar-track"><div className="bar-fill" style={{ width: `${s.pct}%` }} /></div>}
@@ -253,7 +255,7 @@ export function UpdatesCard({ fw, items, others, onOpenAll, opening, onUpdate }:
       <div className="card">
         <div className="lbl">Updates</div>
         <div className="row" style={{ justifyContent: "flex-start", marginTop: 8, flexWrap: "wrap" }}>
-          <button className="btn hot" disabled={!due.length} onClick={() => onUpdate(due)}>{due.length ? `Update ${due.length === 1 ? "1 radio" : `all ${due.length} radios`}` : nothingDue(items)}</button>
+          <button className="btn hot" disabled={!due.length} onClick={() => onUpdate(due)}>{due.length ? `Update ${due.length === 1 ? "1 radio" : `all ${due.length} radios`}` : nothingDue(items, others.length)}</button>
           <button className="btn" onClick={onOpenAll} disabled={opening}>{opening ? "Opening…" : "Open every plugged-in radio"}</button>
           <button className="btn" onClick={fw.check} disabled={fw.checking}>{fw.checking ? "Checking…" : "Check for new firmware"}</button>
         </div>
@@ -261,7 +263,7 @@ export function UpdatesCard({ fw, items, others, onOpenAll, opening, onUpdate }:
           <div className="uplist" style={{ marginTop: 10 }}>
             {items.map((it) => (
               <div key={it.id} className="upitem">
-                <div style={{ flex: 1 }}><b>{it.name}</b> <span className="sub">· {sysName(it.system)} · {it.match.target.name ?? it.match.target.board}</span></div>
+                <div style={{ flex: 1 }}><b>{it.name}</b> <span className="sub">· {fwName(it.system, it.match)} · {it.match.target.name ?? it.match.target.board}</span></div>
                 <span className="mono sub">{it.match.installed || "?"}</span>
                 <span className={`pill ${it.match.status === "update" ? "heat" : it.match.status === "current" || it.match.status === "radio-newer" ? "cool" : ""}`} title={it.match.status === "custom" ? "Not an official build, so Forge leaves it out of updates" : undefined}>{statusLabel(it.match)}</span>
               </div>

@@ -384,6 +384,23 @@ fn mc_changes(forge: State<'_, Forge>, id: String, plan: meshcore::McPlan) -> R<
     .map_err(err)
 }
 
+/// Set or clear the key that signs a radio's hopping beacons, then read the radio again.
+#[tauri::command]
+async fn mc_set_hop_key(app: AppHandle, forge: State<'_, Forge>, id: String, key: String) -> R<meshcore::McState> {
+    if mc_remote_of(&id).is_some() {
+        return Err("Change the hopping key in person, not over the mesh: the radio would drop off before Forge could check it.".into());
+    }
+    let s = mc_session(&forge, &id)?;
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    blocking(move || {
+        let st = s.lock().unwrap().set_hop_key(&key, &log)?;
+        snapshots::save_mc(&dir, &st, "After edit")?;
+        Ok(st)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn mc_write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: meshcore::McPlan) -> R<meshcore::McWriteResult> {
     let s = mc_session(&forge, &id)?;
@@ -745,6 +762,7 @@ pub fn run() {
             mc_read,
             mc_changes,
             mc_write,
+            mc_set_hop_key,
             mc_disconnect,
             mc_snapshot_load,
             kit_save,

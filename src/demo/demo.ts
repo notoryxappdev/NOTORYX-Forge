@@ -68,6 +68,7 @@ export const schema = async () => SCHEMA;
 export const listPorts = async (): Promise<PortInfo[]> => [
   { port: "/dev/cu.usbmodem1101", label: "WisCore RAK4631 Board (demo)", vid: 0x239a, pid: 0x8029, likely_radio: true },
   { port: "/dev/cu.usbserial-0001", label: "CP2102 USB to UART (demo)", vid: 0x10c4, pid: 0xea60, likely_radio: true },
+  { port: "/dev/cu.usbmodem-fhss", label: "Heltec Wireless Tracker V2 (demo)", vid: 0x303a, pid: 0x1001, likely_radio: true },
 ];
 
 export async function connect(t: Target) {
@@ -167,6 +168,18 @@ export const firmwarePacks = async (): Promise<Pack[]> => [
       ],
     },
   },
+  {
+    root: "demo-fhss",
+    source: "imported",
+    manifest: {
+      id: "notoryx-fhss-1.19.0-fhss3.3", created: "2026-12-27T21:00:00+00:00", edition: "notoryx-fhss",
+      systems: [{ system: "meshcore", channel: "experimental", version: "1.19.0-fhss3.3", license: "MIT", source_url: "", targets: [
+        { board: "heltec_tracker_v2", name: "Heltec Wireless Tracker V2", reports: ["Heltec Tracker V2"], hopped: true, platform: "esp32s3", role: "companion", variant: "companion_radio_usb", files: [{ file: "t.bin", part: "app", size: 734_016, sha256: "" }, { file: "tm.bin", part: "merged", size: 799_552, sha256: "" }] },
+        { board: "RAK_4631", name: "RAK4631", reports: ["RAK 4631"], hopped: true, platform: "nrf52840", role: "repeater", variant: "repeater", files: [{ file: "k.uf2", part: "uf2", size: 1_021_952, sha256: "" }] },
+        { board: "Heltec_v2", name: "Heltec V2", reports: ["Heltec V2"], hopped: false, platform: "esp32", role: "companion", variant: "companion_radio_usb", files: [{ file: "v.bin", part: "app", size: 700_000, sha256: "" }, { file: "vm.bin", part: "merged", size: 765_000, sha256: "" }] },
+      ] }],
+    },
+  },
 ];
 export function onLog(fn: (l: LogLine) => void) {
   listeners.add(fn);
@@ -228,11 +241,24 @@ const mcSample = (n: number): McState => ({
     : { name: "D00DFEED", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0", "tz.offset": "0", fhss: "off" },
   channels: n === 1 ? [] : [{ index: 0, name: "Public", secret: "izOH6cXN6mrJ5e26oRXNcg==" }, ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ index: i, name: "", secret: "AAAAAAAAAAAAAAAAAAAAAA==" }))],
 });
+/** A demo radio on the NOTORYX FHSS firmware, one version behind the demo pack. */
+const fhssSample = (): McState => {
+  const st = mcSample(0);
+  return { ...st, node_id: "fa57b0b0", public_key: "fa57b0b0" + "0".repeat(56), firmware: "v1.19.0-fhss3.2", build_date: "26-Dec-2026", board: "Heltec Tracker V2", hop_key: "off",
+    settings: { ...st.settings, name: "Hopper 1" } };
+};
+export async function mcSetHopKey(id: string, key: string): Promise<McState> {
+  const st = mcRadios.get(id)!;
+  await wait(500);
+  st.hop_key = key === "off" ? "off" : key.slice(0, 4).toLowerCase();
+  log(id, "write", key === "off" ? "Turned the hopping key off" : "Set the hopping key");
+  return clone(st);
+}
 export async function mcConnect(t: Target) {
   const id = t.kind === "serial" ? t.port : t.kind === "ble" ? t.name : `${t.host}:${t.port ?? 5000}`;
   log(id, "link", `Opening ${id} (MeshCore)`);
   await wait(700);
-  const st = mcRestarting.get(id) ?? mcSample(id.includes("usbserial") ? 1 : 0);
+  const st = mcRestarting.get(id) ?? (id.includes("fhss") ? fhssSample() : mcSample(id.includes("usbserial") ? 1 : 0));
   mcRestarting.delete(id);
   st.target = t;
   mcRadios.set(id, st);
@@ -324,7 +350,7 @@ export async function firmwareUpdate(id: string, system: string, board: string):
     if (st) { st.metadata = { ...st.metadata, firmware_version: demoMt }; restarting.set(id, st); radios.delete(id); }
   } else {
     const st = mcRadios.get(id);
-    if (st) { st.firmware = `v${demoMc}-d3m0000`; mcRestarting.set(id, st); mcRadios.delete(id); }
+    if (st) { st.firmware = st.firmware.includes("fhss") ? "v1.19.0-fhss3.3" : `v${demoMc}-d3m0000`; mcRestarting.set(id, st); mcRadios.delete(id); }
   }
   return { method: uf2 ? "uf2" : "esp", port: id };
 }

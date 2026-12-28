@@ -169,6 +169,11 @@ pub struct McState {
     pub lon: Option<f64>,
     pub ble_pin: Option<u32>,
     pub max_tx: Option<i8>,
+    /// NOTORYX FHSS 3.3 and newer: "off", or the check code of the hopping key
+    /// in use. The radio never gives the key itself back, so this isn't a
+    /// setting: backups, kits and plans can't carry it.
+    #[serde(default)]
+    pub hop_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -277,6 +282,16 @@ pub fn fhss_value(v: &str) -> Option<String> {
         "off" => Some("off".into()),
         "auto" => Some(plan.into()),
         "follow" | "leader" => Some(format!("{plan} {mode}")),
+        _ => None,
+    }
+}
+
+/// `get fhss.key` answers "off" or "on check=1a2b".
+fn hop_key_state(v: &str) -> Option<String> {
+    let mut w = v.split_whitespace();
+    match (w.next()?, w.next()) {
+        ("off", None) => Some("off".into()),
+        ("on", Some(c)) => c.strip_prefix("check=").map(str::to_string),
         _ => None,
     }
 }
@@ -561,6 +576,9 @@ impl McSession {
         if self.companion == Some(true) {
             self.read_settings(&mut st, true, log)?;
         }
+        if st.settings.contains_key("fhss") {
+            st.hop_key = self.read_hop_key();
+        }
         st.node_id = st.public_key.chars().take(8).collect();
         st.read_at = chrono::Local::now().to_rfc3339();
         log(
@@ -668,6 +686,38 @@ impl McSession {
         }
         log("write", if plan == "off" { "Turned frequency hopping off" } else { "Set the frequency hopping plan" });
         Ok(())
+    }
+
+    /// The hopping key's state: "off", its check code, or None on firmware without one.
+    fn read_hop_key(&mut self) -> Option<String> {
+        hop_key_state(&reply_value(&self.cli("get fhss.key").ok()?)?)
+    }
+
+    /// Set the key that signs hopping beacons ("off", or 32 hex digits), then
+    /// read the radio again. The key never goes into the log or an error.
+    pub fn set_hop_key(&mut self, key: &str, log: Log) -> Result<McState> {
+        let key = key.trim().to_ascii_lowercase();
+        if key != "off" && !(key.len() == 32 && key.chars().all(|c| c.is_ascii_hexdigit())) {
+            bail!("A hopping key is 32 characters, using only 0-9 and a-f");
+        }
+        if self.read_hop_key().is_none() {
+            bail!("This radio's firmware has no hopping key. It needs NOTORYX FHSS 3.3 or newer.");
+        }
+        let r = self.cli(&format!("set fhss.key {key}"))?;
+        let r = r.trim();
+        if !r.starts_with("OK") {
+            bail!("The radio refused the hopping key");
+        }
+        if r.contains("not saved") {
+            bail!("The radio is using the hopping key but couldn't save it, so it will be gone after a restart");
+        }
+        let want = if key == "off" { Some("off".to_string()) } else { r.split("check=").nth(1).and_then(|c| c.split_whitespace().next()).map(str::to_string) };
+        let st = self.read(log)?;
+        if want.is_none() || st.hop_key != want {
+            bail!("The radio didn't keep the hopping key. Try again.");
+        }
+        log("write", if key == "off" { "Turned the hopping key off" } else { "Set the hopping key" });
+        Ok(st)
     }
 
     fn need_companion(&self) -> Result<()> {
@@ -1284,6 +1334,16 @@ mod tests {
                         let hopping = prefs.get("fhss").is_some_and(|f| !f.ends_with(" off"));
                         if k == "tx" && v.parse::<i32>().unwrap_or(99) > 22 {
                             "Error, max 22".into()
+                        } else if k == "fhss.key" && prefs.contains_key("fhss.key") {
+                            // Like the firmware: a key goes in but only its check code comes out.
+                            if v == "off" {
+                                prefs.insert(k.into(), "off".into());
+                                "OK - FHSS key off".into()
+                            } else {
+                                let check = format!("on check={}", &v[..4]);
+                                prefs.insert(k.into(), check.clone());
+                                format!("OK - FHSS key {check}")
+                            }
                         } else if k == "radio" && hopping {
                             "Err - use set fhss off before changing radio".into()
                         } else if k == "fhss" {
@@ -1347,6 +1407,32 @@ mod tests {
             assert_eq!(fhss_parts(bad), None, "{bad}");
         }
         assert!(!reply_ok("Err - use set fhss off before changing radio"));
+    }
+
+    #[test]
+    fn sets_the_hopping_key_without_ever_showing_it() {
+        let (addr, prefs) = fake_repeater();
+        prefs.lock().unwrap().insert("fhss".into(), "64,1,902.000,928.000,125.000,7,5 off".into());
+        let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let l2 = logged.clone();
+        let log: Log = &move |a: &str, b: &str| l2.lock().unwrap().push_str(&format!("{a} {b}\n"));
+        // Hopping firmware from before keys: no key state, and setting one is refused.
+        assert_eq!(s.read(log).unwrap().hop_key, None);
+        let k = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        assert!(s.set_hop_key(k, log).unwrap_err().to_string().contains("3.3"));
+
+        prefs.lock().unwrap().insert("fhss.key".into(), "off".into());
+        let st = s.read(log).unwrap();
+        assert_eq!(st.hop_key.as_deref(), Some("off"));
+        assert!(!st.settings.contains_key("fhss.key"), "a backup or kit must not carry it");
+        assert_eq!(s.set_hop_key(&k.to_uppercase(), log).unwrap().hop_key.as_deref(), Some("a1b2"));
+        for bad in ["", "new", "a1b2", "zz b2c3d4e5f60718293a4b5c6d7e8f90"] {
+            let e = s.set_hop_key(bad, log).unwrap_err().to_string();
+            assert!(e.contains("32 characters"), "{e}");
+        }
+        assert_eq!(s.set_hop_key("off", log).unwrap().hop_key.as_deref(), Some("off"));
+        assert!(!logged.lock().unwrap().contains(k), "the key was logged");
     }
 
     #[test]

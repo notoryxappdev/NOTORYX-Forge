@@ -47,6 +47,7 @@ export const api = {
   mcConnect: (target: Target): Promise<{ id: string; state: McState }> => (inApp ? invoke("mc_connect", { target }) : demo.mcConnect(target)),
   mcRead: (id: string): Promise<McState> => (inApp ? invoke("mc_read", { id }) : demo.mcRead(id)),
   mcChanges: (id: string, plan: McPlan): Promise<Change[]> => (inApp ? invoke("mc_changes", { id, plan }) : Promise.resolve([])),
+  mcSetHopKey: (id: string, key: string): Promise<McState> => (inApp ? invoke("mc_set_hop_key", { id, key }) : demo.mcSetHopKey(id, key)),
   mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
   mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
   /** Repeaters and room servers the companion radio knows. */

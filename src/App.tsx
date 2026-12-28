@@ -170,10 +170,10 @@ export default function App() {
   const fwMatch = useMemo(() => {
     const m: Record<string, UpdateMatch | NoMatch> = {};
     for (const r of radios) if (!r.read.via) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
-    for (const r of mc.radios) if (!r.read.via) m[r.id] = usb(r.read.target) ? matchMeshCore(r.read, fw.pack, remembered("meshcore", r.read.node_id)) : cable;
+    for (const r of mc.radios) if (!r.read.via) m[r.id] = usb(r.read.target) ? matchMeshCore(r.read, fw.pack, remembered("meshcore", r.read.node_id), fw.fhss) : cable;
     return m;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [radios, mc.radios, fw.pack, picked]);
+  }, [radios, mc.radios, fw.pack, fw.fhss, picked]);
   const updateItems: UpdateItem[] = [
     ...radios.flatMap((r) => { const m = fwMatch[r.id]; return m && isMatch(m) ? [{ id: r.id, system: "meshtastic" as const, name: String(r.read.owner.long_name || r.read.node_id), match: m, before: keepPrint("meshtastic", r.read) }] : []; }),
     ...mc.radios.flatMap((r) => { const m = fwMatch[r.id]; return m && isMatch(m) ? [{ id: r.id, system: "meshcore" as const, name: r.read.settings.name || r.read.node_id, match: m, before: keepPrint("meshcore", r.read) }] : []; }),
@@ -368,7 +368,7 @@ export default function App() {
           onWritten={written} onOpenAll={openAll} opening={opening} />
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div>{isConnectTrouble(error) && <ConnectTips open />}</div>}
       </div>}
-      {tab === "fleet" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FleetView packVersions={Object.fromEntries((fw.pack?.manifest.systems ?? []).map((s) => [s.system, s.version]))} /></div>}
+      {tab === "fleet" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FleetView packVersions={{ ...Object.fromEntries((fw.pack?.manifest.systems ?? []).map((s) => [s.system, s.version])), fhss: fw.fhss?.manifest.systems[0]?.version }} /></div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView radios={openRadios} onUse={useSnapshot} /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
@@ -380,7 +380,7 @@ export default function App() {
             <span className="sub" style={{ flex: 1 }}>Puts a radio's identity and settings back from a backup file. To make one, open the radio and choose Back up.</span>
           </div>
         </div></div>
-        <FirmwareView key={fw.pack?.manifest.id} mine={updateItems.map((i) => ({ system: i.system, board: i.match.target.board, variant: i.match.target.variant, name: i.name }))} />
+        <FirmwareView official={fw.pack} fhss={fw.fhss} onImported={fw.reload} mine={updateItems.map((i) => ({ system: i.system, fhss: i.match.fhss, board: i.match.target.board, variant: i.match.target.variant, name: i.name }))} />
       </div>}
       {tab === "program" && !isMc && radio && schema && (
         <div className="main">
@@ -446,8 +446,8 @@ export default function App() {
       </div>
 
       {mcReview && isMc && mc.radio && <McReview mc={mc} onClose={() => setMcReview(false)} />}
-      {updating && fw.pack && <UpdateSheet pack={fw.pack} items={updating} onClosed={closedForUpdate} onReopened={reopenedAfterUpdate} onClose={() => setUpdating(null)} />}
-      {safe && fw.pack && <SafeFlashSheet item={safe} pack={fw.pack} edits={editsOn(safe.id)} onRunning={(on) => { flashing.current = on; }} onClosed={() => closedForUpdate(safe)}
+      {updating && <UpdateSheet items={updating} onClosed={closedForUpdate} onReopened={reopenedAfterUpdate} onClose={() => setUpdating(null)} />}
+      {safe && <SafeFlashSheet item={safe} edits={editsOn(safe.id)} onRunning={(on) => { flashing.current = on; }} onClosed={() => closedForUpdate(safe)}
         onReopened={(id, st) => adoptState(safe.system, id, st)} onRestoreFile={() => { setSafe(null); setOwed(pendingRestore()); setRestoring(true); }} onClose={() => { setSafe(null); setOwed(pendingRestore()); }} />}
       {restoring && <RestoreSheet radios={openRadios} pending={owed} onRunning={(on) => { flashing.current = on; }} onRestored={adoptState} onClose={() => { setRestoring(false); setOwed(pendingRestore()); }} />}
       {review && radio && (

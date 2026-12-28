@@ -137,7 +137,7 @@ class Pretend implements FlashIo {
 }
 
 const match = (system: "meshtastic" | "meshcore", how: "esp" | "uf2" = "esp"): UpdateMatch => ({
-  system, how, installed: "", available: system === "meshtastic" ? "2.7.26.bbb" : "1.18.0", status: "update",
+  system, how, installed: "", available: system === "meshtastic" ? "2.7.26.bbb" : "1.18.0", status: "update", packRoot: "/p", fhss: false,
   target: { board: "heltec-v3", platform: "esp32s3", files: (how === "uf2" ? ["uf2"] : system === "meshtastic" ? ["app0", "factory"] : ["app", "merged"]).map((part) => ({ file: part, part, size: 1, sha256: "" })) },
 });
 const job = (system: "meshtastic" | "meshcore", mode: "update" | "full", how: "esp" | "uf2" = "esp"): Job => ({ ...newJob({ id: PORT, port: PORT, system, match: match(system, how), packRoot: "" }), mode, path: "/tmp/x.forgebackup" });
@@ -280,12 +280,12 @@ describe("guided flash, MeshCore", () => {
   });
 
   it("notices when custom firmware with the same release number is still there", async () => {
-    const custom = "v1.18.0-fhss3.3-ui1";
+    const custom = "v1.18.0-mybuild";
     const r = new Pretend({ mc: { ...mcRadio(), firmware: custom } });
     r.installs = custom;
     const j = job("meshcore", "update");
     j.match = { ...j.match, installed: custom, available: "1.18.0", status: "custom" };
-    await expect(run(r, j, go)).rejects.toThrow(/came back on v1\.18\.0-fhss3\.3-ui1/);
+    await expect(run(r, j, go)).rejects.toThrow(/came back on v1\.18\.0-mybuild/);
     expect(j).toMatchObject({ at: "check", wrongVersion: true });
   });
 

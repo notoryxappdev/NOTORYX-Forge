@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
 import type { BleRadio, FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
-import { EspFlashSheet } from "./Flash";
+import { EspFlashSheet, FhssNotice } from "./Flash";
 import { KeyLossGuard } from "./SafeFlash";
 import { ConnectTips } from "./TipViews";
 import { isConnectTrouble } from "./tips";
@@ -173,19 +173,24 @@ const SHOWN = 300;
 const MB = (n: number) => `${(n / 1048576).toFixed(n > 10485760 ? 0 : 1)} MB`;
 
 /** An open radio's firmware build, shown first on the Firmware tab. */
-export interface MyBoard { system: "meshtastic" | "meshcore"; board: string; variant?: string; name: string }
+export interface MyBoard { system: "meshtastic" | "meshcore"; fhss?: boolean; board: string; variant?: string; name: string }
 
-export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
-  const [packs, setPacks] = useState<Pack[]>([]);
+type Choice = "meshtastic" | "meshcore" | "fhss";
+const CHOICES: [Choice, string][] = [["meshtastic", "Meshtastic"], ["meshcore", "MeshCore"], ["fhss", "NOTORYX FHSS"]];
+
+export function FirmwareView({ official, fhss: fhssPack, onImported, mine: open = [] }: { official: Pack | null; fhss: Pack | null; onImported: () => Promise<unknown>; mine?: MyBoard[] }) {
   const [q, setQ] = useState("");
-  const [sys, setSys] = useState<"meshtastic" | "meshcore">("meshtastic");
+  const [choice, setChoice] = useState<Choice>("meshtastic");
+  // NOTORYX FHSS is a MeshCore build with its own pack.
+  const fhss = choice === "fhss";
+  const sys = choice === "meshtastic" ? "meshtastic" : "meshcore";
+  const label = CHOICES.find(([c]) => c === choice)![1];
+  const mine = useMemo(() => open.filter((m) => !!m.fhss === fhss), [open, fhss]);
   const [drives, setDrives] = useState<Uf2Drive[]>([]);
   const [msg, setMsg] = useState("");
   const [copy, setCopy] = useState<{ file: string; sha: string; name: string; note?: string | null } | null>(null);
   const [copyOk, setCopyOk] = useState(false);
   const [esp, setEsp] = useState<FirmwareTarget | null>(null);
-  const load = () => api.firmwarePacks().then(setPacks).catch(() => setPacks([]));
-  useEffect(() => { load(); }, []);
   // Watch for a board in update mode, so Copy to board is only offered when there is one.
   useEffect(() => {
     const look = () => api.uf2Drives().then(setDrives).catch(() => setDrives([]));
@@ -193,7 +198,7 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
     const t = setInterval(look, 3000);
     return () => clearInterval(t);
   }, []);
-  const pack = packs[0];
+  const pack = fhss ? fhssPack : official;
   const system = pack?.manifest.systems.find((s) => s.system === sys);
   const owners = (t: FirmwareTarget) => mine.filter((m) => m.system === sys && m.board === t.board && (!m.variant || m.variant === t.variant)).map((m) => m.name);
   const rows = useMemo(() => {
@@ -206,7 +211,7 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
     const f = await pickFile();
     if (!f) return;
     setMsg("Importing and checking every file…");
-    api.importFirmware(f).then(() => { setMsg("Firmware pack imported."); load(); }).catch((e) => setMsg(String(e)));
+    api.importFirmware(f).then(async (root) => { await onImported(); const own = root.includes("notoryx-fhss"); setMsg(own ? "NOTORYX FHSS pack imported." : "Firmware pack imported."); if (own) setChoice("fhss"); }).catch((e) => setMsg(String(e)));
   };
   const flash = async (file: string, sha: string, note?: string | null) => {
     const d = (await api.uf2Drives())[0];
@@ -219,8 +224,11 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
     <div className="page">
       <div className="lbl">Firmware</div>
       <h1>Ready offline</h1>
-      <p className="sub">Official Meshtastic and MeshCore firmware for every board, carried on this computer with a checksum for every file. No internet needed to flash.</p>
-      {!pack ? (
+      <p className="sub">{fhss ? "MeshCore with frequency hopping added by NOTORYX, kept apart from the official firmware. Every file has a checksum. No internet needed to flash." : "Official Meshtastic and MeshCore firmware for every board, carried on this computer with a checksum for every file. No internet needed to flash."}</p>
+      {fhss && <FhssNotice />}
+      {!pack && fhss ? (
+        <div className="banner" style={{ marginBottom: 14 }}>The NOTORYX FHSS pack isn't on this computer yet. {inApp ? "Choose Import pack and pick the NOTORYX FHSS firmware pack (.zip)." : ""}</div>
+      ) : !pack ? (
         <div className="banner">No firmware pack found. {inApp ? "Import the NOTORYX Forge firmware pack (.zip) from the releases page or a USB stick." : ""}</div>
       ) : (
         <div className="card" style={{ marginBottom: 14 }}>
@@ -228,18 +236,18 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
             <span>Pack</span><span>{pack.manifest.id}</span>
             <span>Made</span><span>{new Date(pack.manifest.created).toLocaleDateString()}</span>
             <span>Where</span><span>{pack.source === "built-in" ? "Built into the app" : "Imported"}</span>
-            {pack.manifest.systems.map((s) => [<span key={s.system + "a"}>{s.system === "meshtastic" ? "Meshtastic" : "MeshCore"}</span>, <span key={s.system + "b"}>{s.version} · {s.channel} · {s.targets.length} targets · {s.license}</span>])}
+            {pack.manifest.systems.map((s) => [<span key={s.system + "a"}>{fhss ? "NOTORYX FHSS" : s.system === "meshtastic" ? "Meshtastic" : "MeshCore"}</span>, <span key={s.system + "b"}>{s.version} · {s.channel} · {s.targets.length} targets · {s.license}</span>])}
           </div>
         </div>
       )}
       <div className="row" style={{ justifyContent: "flex-start", marginBottom: 10 }}>
-        <div className="seg proto"><button className={sys === "meshtastic" ? "on" : ""} onClick={() => setSys("meshtastic")}>Meshtastic</button><button className={sys === "meshcore" ? "on" : ""} onClick={() => setSys("meshcore")}>MeshCore</button></div>
+        <div className="seg proto">{CHOICES.map(([c, l]) => <button key={c} className={choice === c ? "on" : ""} aria-pressed={choice === c} onClick={() => { setChoice(c); setMsg(""); }}>{l}</button>)}</div>
         <input type="text" id="fw-q" placeholder="Find a board (rak4631, heltec, t1000)" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, maxWidth: 360 }} />
         <button className="btn" onClick={doImport} disabled={!inApp}>Import pack…</button>
         <span className="pill">{drives.length ? `Board in update mode: ${drives[0].name}` : "No board in update mode"}</span>
       </div>
       {msg && <div className="banner" style={{ marginBottom: 10 }}>{msg}</div>}
-      {system?.system === "meshcore" && system.targets.some((t) => meshcorePowerNote(system.version, t)) && (
+      {!fhss && system?.system === "meshcore" && system.targets.some((t) => meshcorePowerNote(system.version, t)) && (
         <div className="banner" style={{ marginBottom: 10 }}>
           Solar and battery repeaters: MeshCore {system.version} ships with the nRF52 low-battery protection switched off on some boards (RAK4631, RAK3401, Heltec T114 and others, marked below).
           If one of these runs flat, it may not start again when the battery recharges until someone resets it by hand.
@@ -259,6 +267,7 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
                 <tr key={`${t.board}-${t.variant ?? ""}`}>
                   <td>{t.name ?? t.board}{owners(t).length > 0 && <> <span className="pill cool" title="A radio you have open runs this build">Your radio: {owners(t).join(", ")}</span></>}</td>
                   <td>{sys === "meshcore" ? (t.variant ?? t.role ?? "").replace(/_/g, " ") : t.platform}
+                    {fhss && !t.hopped && <> <span className="pill" title="This build hasn't been run on a real radio of this kind">Not tried yet</span></>}
                     {note && <> <span className="pill heat" title={note}>Low-battery restart off</span></>}</td>
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>
                   <td>{uf2 ? <button className="btn small" disabled={!inApp || drives.length === 0}
@@ -276,8 +285,9 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
       {copy && (
         <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="uf2-h" onKeyDown={(e) => e.key === "Escape" && setCopy(null)}>
           <div className="modal">
-            <h2 id="uf2-h">Copy {sys === "meshtastic" ? "Meshtastic" : "MeshCore"} to {copy.name}?</h2>
-            <p className="sub" style={{ margin: 0 }}>A board that already runs {sys === "meshtastic" ? "Meshtastic" : "MeshCore"} normally keeps its identity and settings.</p>
+            <h2 id="uf2-h">Copy {label} to {copy.name}?</h2>
+            {fhss && <FhssNotice />}
+            <p className="sub" style={{ margin: 0 }}>A board that already runs {sys === "meshtastic" ? "Meshtastic" : fhss ? "MeshCore or NOTORYX FHSS" : "MeshCore"} normally keeps its identity and settings.</p>
             <KeyLossGuard why={`A board that runs ${sys === "meshtastic" ? "MeshCore" : "Meshtastic"} now can lose its identity and settings.`} ok={copyOk} setOk={setCopyOk}
               cantBackup="Forge can't read a board in update mode. To back it up first, press its reset button once, open it on the Radios tab, then choose Back up." />
             <div className="row">
@@ -287,8 +297,8 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
           </div>
         </div>
       )}
-      {esp && pack && <EspFlashSheet pack={pack} system={sys} target={esp} onClose={() => setEsp(null)} />}
-      {system && <p className="sub" style={{ marginTop: 14 }}>{system.system === "meshtastic" ? "Meshtastic firmware is GPL-3.0." : "MeshCore firmware is MIT."} Source code for these exact versions is listed in the pack's LICENSES/SOURCE.md. Forge isn't made by or affiliated with Meshtastic or MeshCore.</p>}
+      {esp && pack && <EspFlashSheet pack={pack} fhss={fhss} system={sys} target={esp} onClose={() => setEsp(null)} />}
+      {system && <p className="sub" style={{ marginTop: 14 }}>{fhss ? "NOTORYX FHSS is built from MeshCore, which is MIT licensed. The licence is in the pack's LICENSES folder." : `${system.system === "meshtastic" ? "Meshtastic firmware is GPL-3.0." : "MeshCore firmware is MIT."} Source code for these exact versions is listed in the pack's LICENSES/SOURCE.md.`} Forge isn't made by or affiliated with Meshtastic or MeshCore.</p>}
     </div>
   );
 }
