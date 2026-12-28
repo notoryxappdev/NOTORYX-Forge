@@ -91,6 +91,12 @@ impl Wire for TcpWire {
 pub struct Deframer {
     buf: Vec<u8>,
     text: Vec<u8>,
+    /// Bytes checked for MeshCore frames, until the stream turns out to be Meshtastic.
+    seen: Vec<u8>,
+    meshtastic: bool,
+    meshcore: bool,
+    /// Lines left out of the log because they were data, not text.
+    unreadable: usize,
 }
 
 pub enum Chunk {
@@ -99,7 +105,24 @@ pub enum Chunk {
 }
 
 impl Deframer {
+    /// Look for MeshCore frames in what came before any Meshtastic header.
+    fn sniff(&mut self, bytes: &[u8]) {
+        if self.meshtastic || self.meshcore {
+            return;
+        }
+        self.seen.extend_from_slice(bytes);
+        let header = self.seen.windows(2).position(|w| w == [START1, START2]);
+        self.meshcore = has_meshcore_frame(&self.seen[..header.unwrap_or(self.seen.len())]);
+        self.meshtastic = header.is_some() && !self.meshcore;
+        if self.meshtastic || self.meshcore {
+            self.seen = Vec::new();
+        } else if self.seen.len() > 2048 {
+            self.seen.drain(..self.seen.len() - 1024);
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Vec<Chunk> {
+        self.sniff(bytes);
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
         loop {
@@ -135,7 +158,9 @@ impl Deframer {
         while let Some(nl) = self.text.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.text.drain(..=nl).collect();
             let s = strip_ansi(&String::from_utf8_lossy(&line)).trim().to_string();
-            if !s.is_empty() {
+            if !readable(&s) {
+                self.unreadable += 1;
+            } else if !s.is_empty() {
                 out.push(Chunk::Text(s));
             }
         }
@@ -143,6 +168,30 @@ impl Deframer {
             self.text.clear();
         }
     }
+}
+
+/// Whether a line is text worth showing. A stray bad byte (a cut-off emoji in a
+/// node name) is fine; a line that is mostly data isn't.
+fn readable(s: &str) -> bool {
+    let bad = s.chars().filter(|&c| c == '\u{fffd}' || (c.is_control() && c != '\t')).count();
+    bad * 10 <= s.chars().count()
+}
+
+/// Whether these bytes hold a whole MeshCore companion frame: `>`, a two-byte
+/// length (low byte first), then a payload that is either news the radio sends
+/// on its own (codes 0x80 to 0x90) or its answer to the device question.
+fn has_meshcore_frame(b: &[u8]) -> bool {
+    (0..b.len().saturating_sub(3)).any(|i| {
+        let len = b[i + 1] as usize | (b[i + 2] as usize) << 8;
+        b[i] == b'>'
+            && (1..=300).contains(&len)
+            && b.len() >= i + 3 + len
+            && match b[i + 3] {
+                0x80..=0x90 => true,
+                crate::meshcore::RESP_DEVICE_INFO => len >= 2,
+                _ => false,
+            }
+    })
 }
 
 /// Remove terminal colour codes from the radio's debug text.
@@ -218,6 +267,24 @@ impl Link {
     pub fn open_passive(target: &Target) -> Result<Link> {
         let wire = open_wire(target)?;
         Ok(Link { wire, de: Deframer::default(), queue: Default::default(), target: target.clone() })
+    }
+
+    /// True once the radio has sent a MeshCore frame (and no Meshtastic one before it).
+    pub fn is_meshcore(&self) -> bool {
+        self.de.meshcore
+    }
+
+    /// True once the radio has sent data that is neither text nor a Meshtastic frame.
+    pub fn heard_data(&self) -> bool {
+        self.de.unreadable > 0
+    }
+
+    /// Ask, in MeshCore's own framing, what the device is. Meshtastic radios
+    /// skip bytes that don't start one of their frames.
+    pub fn ask_meshcore(&mut self) -> Result<()> {
+        self.wire.write_all(&[b'<', 2, 0, crate::meshcore::CMD_DEVICE_QUERY, crate::meshcore::APP_PROTOCOL])?;
+        self.wire.flush()?;
+        Ok(())
     }
 
     pub fn send(&mut self, payload: &[u8]) -> Result<()> {
@@ -403,6 +470,45 @@ mod tests {
         let mut d = Deframer::default();
         let got = d.push(b"\x1b[34mDEBUG \x1b[0m| hello\n");
         assert!(matches!(&got[0], Chunk::Text(t) if t == "DEBUG | hello"));
+    }
+
+    #[test]
+    fn meshcore_frames_are_recognised_and_kept_out_of_the_log() {
+        let mc = |payload: &[u8]| [&[b'>', payload.len() as u8, 0][..], payload].concat();
+        // News of a packet heard on the air, with a newline byte inside, in awkward pieces.
+        let mut news = vec![0x88, 0x2f, 0xa1];
+        news.extend([0xfe, 0x00, 0x91, 0xc4, 0x0a, 0x81, 0x05, 0xd0]);
+        let mut d = Deframer::default();
+        let mut got = Vec::new();
+        for piece in mc(&news).chunks(2) {
+            got.extend(d.push(piece));
+        }
+        assert!(d.meshcore);
+        assert!(got.is_empty());
+        assert_eq!(d.unreadable, 1);
+        // The answer to the device question.
+        let mut d = Deframer::default();
+        d.push(&mc(&[13, 14, 0, 40]));
+        assert!(d.meshcore);
+    }
+
+    #[test]
+    fn meshtastic_radios_are_not_taken_for_meshcore() {
+        let mut d = Deframer::default();
+        d.push(b"INFO  | 12:00:01 [Router] a -> b, len=5 > 3\nDEBUG > x\n");
+        assert!(!d.meshcore);
+        // Bytes that look like a MeshCore frame, inside a Meshtastic one.
+        d.push(&frame(&[9, b'>', 2, 0, 0x88, 1, 1]));
+        assert!(!d.meshcore && d.meshtastic);
+        d.push(&[b'>', 2, 0, 0x88, 1]);
+        assert!(!d.meshcore);
+    }
+
+    #[test]
+    fn a_stray_bad_byte_does_not_hide_a_log_line() {
+        let mut d = Deframer::default();
+        let got = d.push(b"INFO  | 12:00:01 Node name is Ridge \xf0\x9f, 3 hops away\n");
+        assert!(matches!(&got[0], Chunk::Text(t) if t.contains("3 hops away")));
     }
 
     #[test]

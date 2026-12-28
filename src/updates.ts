@@ -19,7 +19,16 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export type UpdateStatus = "update" | "current" | "radio-newer" | "unknown";
+/**
+ * Whether a version is anything but an official build's. Official versions are
+ * the release number, alone or with the commit it was built from
+ * ("2.7.26.54e0d8d", "v1.18.0-81dbae5"). Extra words mean somebody's own build
+ * ("v1.19.0-fhss3.3"), which an official update would replace.
+ */
+export const isCustomVersion = (v: string): boolean =>
+  versionNums(v).length > 0 && !/^v?\d+(\.\d+){1,2}([.-][0-9a-f]+)?$/i.test(v.trim());
+
+export type UpdateStatus = "update" | "current" | "radio-newer" | "custom" | "unknown";
 /** How Forge puts the firmware on: flash over serial (ESP32) or copy to the board's update drive (nRF52, RP2040). */
 export type UpdateHow = "esp" | "uf2";
 
@@ -46,11 +55,27 @@ export function howFor(t: FirmwareTarget): UpdateHow | null {
 
 function statusOf(installed: string, available: string): UpdateStatus {
   if (!versionNums(installed).length) return "unknown";
+  if (isCustomVersion(installed)) return "custom";
   const c = compareVersions(installed, available);
   return c < 0 ? "update" : c === 0 ? "current" : "radio-newer";
 }
 
 const systemIn = (pack: Pack | null, s: "meshtastic" | "meshcore"): FirmwareSystem | undefined => pack?.manifest.systems.find((x) => x.system === s);
+
+/** The short label for a radio's update status. */
+export function statusLabel(m: Pick<UpdateMatch, "status" | "available">): string {
+  switch (m.status) {
+    case "update": return `→ ${m.available}`;
+    case "current": return "Up to date";
+    case "radio-newer": return "Newer than pack";
+    case "custom": return "Custom firmware";
+    case "unknown": return "Version unknown";
+  }
+}
+
+/** What the update button says when no open radio has an update. */
+export const nothingDue = (items: { match: Pick<UpdateMatch, "status"> }[]): string =>
+  items.some((i) => i.match.status === "custom" || i.match.status === "unknown") ? "No updates to install" : "All open radios are up to date";
 
 function result(system: "meshtastic" | "meshcore", t: FirmwareTarget, installed: string, available: string): UpdateMatch | NoMatch {
   const how = howFor(t);

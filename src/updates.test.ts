@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardScore, compareVersions, isMatch, matchMeshCore, matchMeshtastic, mcVariant, newerFirmware, versionNums, type Latest } from "./updates";
+import { boardScore, compareVersions, isCustomVersion, isMatch, nothingDue, statusLabel, matchMeshCore, matchMeshtastic, mcVariant, newerFirmware, versionNums, type Latest } from "./updates";
 import type { McState } from "./mc";
 import type { FirmwareTarget, Pack, RadioState } from "./types";
 
@@ -47,6 +47,24 @@ describe("versions", () => {
     expect(compareVersions("2.7.26.54e0d8d", "2.7.30.abc")).toBe(-1);
     expect(compareVersions("v1.18.0-81dbae5", "1.18.0")).toBe(0);
     expect(compareVersions("2.10.0", "2.9.9")).toBe(1);
+  });
+});
+
+describe("custom firmware", () => {
+  it("tells somebody's own build from an official one", () => {
+    for (const v of ["2.7.26.54e0d8d", "v1.18.0-81dbae5", "1.19.0", "v1.19.0", "v1.19", ""]) expect(isCustomVersion(v), v).toBe(false);
+    for (const v of ["v1.19.0-fhss3.3-ui1", "v1.19.0-fhss3.3-tes", "2.7.26.54e0d8d-mine", "v1.19.0-dev"]) expect(isCustomVersion(v), v).toBe(true);
+  });
+  it("never offers an update for it, even when the pack is newer", () => {
+    for (const v of ["v1.19.0-fhss3.3-ui1", "v1.18.0-fhss3.3-ui1"]) {
+      const m = matchMeshCore(mcRadio("Heltec V3", v), pack);
+      expect(isMatch(m) && m.status, v).toBe("custom");
+      expect(isMatch(m) && statusLabel(m)).toBe("Custom firmware");
+    }
+  });
+  it("doesn't call a custom build up to date", () => {
+    expect(nothingDue([{ match: { status: "current" } }, { match: { status: "custom" } }])).toBe("No updates to install");
+    expect(nothingDue([{ match: { status: "current" } }])).toBe("All open radios are up to date");
   });
 });
 

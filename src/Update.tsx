@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, onFlash, onPackDownload, type PackDownload } from "./api";
 import type { McState } from "./mc";
 import type { EspProgress, FirmwareTarget, Pack, RadioState } from "./types";
-import { compareVersions, isMatch, newerFirmware, remember, type Latest, type NoMatch, type UpdateMatch } from "./updates";
+import { compareVersions, isMatch, newerFirmware, nothingDue, remember, statusLabel, type Latest, type NoMatch, type UpdateMatch } from "./updates";
 
 const MB = (n: number) => `${Math.round(n / 1048576)} MB`;
 const sysName = (s: string) => (s === "meshtastic" ? "Meshtastic" : "MeshCore");
@@ -112,6 +112,9 @@ export function FirmwareStatus({ system, nodeId, match, onUpdate, onSafe, onPick
         {safe}
       </div>
     );
+  }
+  if (match.status === "custom") {
+    return <><p className="sub" style={{ margin: "8px 0 0" }}><b>Custom firmware</b> (<span className="mono">{match.installed}</span>). Forge doesn't offer updates for it: the official {match.available} would replace it, along with anything it adds.</p>{safe}</>;
   }
   return <><p className="sub" style={{ margin: "8px 0 0" }}>{match.status === "current" ? `✓ Up to date with Forge's firmware pack (${match.available}).` : match.status === "radio-newer" ? `The radio runs newer firmware than Forge's pack (${match.available}).` : "Forge couldn't tell which firmware version the radio runs."}</p>{safe}</>;
 }
@@ -250,7 +253,7 @@ export function UpdatesCard({ fw, items, others, onOpenAll, opening, onUpdate }:
       <div className="card">
         <div className="lbl">Updates</div>
         <div className="row" style={{ justifyContent: "flex-start", marginTop: 8, flexWrap: "wrap" }}>
-          <button className="btn hot" disabled={!due.length} onClick={() => onUpdate(due)}>{due.length ? `Update ${due.length === 1 ? "1 radio" : `all ${due.length} radios`}` : "All open radios are up to date"}</button>
+          <button className="btn hot" disabled={!due.length} onClick={() => onUpdate(due)}>{due.length ? `Update ${due.length === 1 ? "1 radio" : `all ${due.length} radios`}` : nothingDue(items)}</button>
           <button className="btn" onClick={onOpenAll} disabled={opening}>{opening ? "Opening…" : "Open every plugged-in radio"}</button>
           <button className="btn" onClick={fw.check} disabled={fw.checking}>{fw.checking ? "Checking…" : "Check for new firmware"}</button>
         </div>
@@ -260,7 +263,7 @@ export function UpdatesCard({ fw, items, others, onOpenAll, opening, onUpdate }:
               <div key={it.id} className="upitem">
                 <div style={{ flex: 1 }}><b>{it.name}</b> <span className="sub">· {sysName(it.system)} · {it.match.target.name ?? it.match.target.board}</span></div>
                 <span className="mono sub">{it.match.installed || "?"}</span>
-                <span className={`pill ${it.match.status === "update" ? "heat" : "cool"}`}>{it.match.status === "update" ? `→ ${it.match.available}` : it.match.status === "current" ? "Up to date" : "Newer than pack"}</span>
+                <span className={`pill ${it.match.status === "update" ? "heat" : it.match.status === "current" || it.match.status === "radio-newer" ? "cool" : ""}`} title={it.match.status === "custom" ? "Not an official build, so Forge leaves it out of updates" : undefined}>{statusLabel(it.match)}</span>
               </div>
             ))}
           </div>
