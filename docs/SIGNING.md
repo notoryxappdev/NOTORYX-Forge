@@ -2,7 +2,7 @@
 
 Unsigned builds work, but macOS asks people to right-click → Open and Windows
 SmartScreen warns. The release build signs by itself as soon as the secrets
-below exist in this repo (Settings → Secrets and variables → Actions). Until
+below exist in the NOTORYX-Forge-Releases repo (Settings → Secrets and variables → Actions). Until
 then it builds unsigned, exactly as before. Nothing else needs to change.
 
 ## Mac: Developer ID + notarization

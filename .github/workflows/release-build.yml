@@ -1,10 +1,10 @@
 name: Release build
 # Builds installers for every platform (Mac, Windows, Linux, Raspberry Pi).
-# Public releases are built by notoryxappdev/notoryx-forge-builds, which
-# publishes to notoryxappdev/NOTORYX-Forge-Releases, where people download from.
+# Public releases are built by the Release build workflow in
+# notoryxappdev/NOTORYX-Forge-Releases, where people download from.
 #
 # Pushing a tag like v0.1.0-test.8 here builds everything and publishes the
-# installers as a release on this private repo.
+# installers as a release on this repo, so tag only there for public releases.
 # Running it by hand from the Actions tab only builds (artifacts, no release).
 on:
   push:
