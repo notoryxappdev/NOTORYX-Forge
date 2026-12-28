@@ -1,6 +1,6 @@
 [package]
 name = "notoryx-forge"
-version = "0.1.0-test.13"
+version = "0.1.0-test.14"
 description = "Offline radio programmer for Meshtastic and MeshCore"
 authors = ["notoryxappdev"]
 license = "GPL-3.0-only"
