@@ -35,7 +35,7 @@ ROLES = {"ble": ("companion", "companion_radio_ble"), "usb": ("companion", "comp
 # offers both to a USB radio and asks once which it should have. Its version has a suffix.
 SCREEN, SCREEN_SUFFIX = "usb-screen", "-ui1"
 SCREEN_ROLE = ("companion", "hopping_screen_companion_radio_usb")
-SCREEN_HOPPED = {"heltec_tracker_v2"}  # boards whose hopping screen build has hopped on a real radio
+SCREEN_HOPPED = {"heltec_tracker_v2", "heltec_v4"}  # boards whose hopping screen build has hopped on a real radio
 
 # build name: (chip, name shown, names the radio may report, has hopped on a real radio)
 BOARDS = {
