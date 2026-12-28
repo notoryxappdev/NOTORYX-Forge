@@ -3,7 +3,7 @@ import { ConnectTips, RegionNote } from "./TipViews";
 import { isConnectTrouble, REGION_NOTE } from "./tips";
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  FHSS_MODES, FHSS_PRESETS, FHSS_US50, cycleSeconds, fhssText, maxBytesInSlot, parseFhss, planAdvisories, planProblem, planText, spacingHz,
+  FHSS_MODES, FHSS_PRESETS, FHSS_US50, cycleSeconds, fhssText, hopKeyOk, maxBytesInSlot, newHopKey, parseFhss, planAdvisories, planProblem, planText, spacingHz,
   thousandths, trimThousandths, type Fhss, type FhssMode, type FhssPlan,
 } from "./fhss";
 import { api } from "./api";
@@ -61,6 +61,11 @@ export function useMeshCore() {
     fn(d);
     return { ...r, draft: d };
   }));
+  /** Set the hopping key straight away. Only the key's state changes here, so unsaved edits stay. */
+  const setHopKey = async (id: string, key: string) => {
+    const st = await api.mcSetHopKey(id, key);
+    setRadios((rs) => rs.map((r) => (r.id === id ? { ...r, read: { ...r.read, hop_key: st.hop_key } } : r)));
+  };
   const discard = () => setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: draftOfMc(r.read) } : r)));
   const readAgain = async () => {
     if (!radio) return;
@@ -84,7 +89,7 @@ export function useMeshCore() {
   const adopt = (id: string, st: McState) => { put(id, st); setCur((c) => c || id); };
   /** Replace a radio's draft (a restored snapshot or a copy from another radio). */
   const setDraft = (id: string, draft: McDraft) => setRadios((rs) => rs.map((r) => (r.id === id ? { ...r, draft } : r)));
-  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, readAgain, close, written, drop, adopt, setDraft, kit, setKit, nums, setNums, openRemote };
+  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, setHopKey, readAgain, close, written, drop, adopt, setDraft, kit, setKit, nums, setNums, openRemote };
 }
 export type MeshCoreApi = ReturnType<typeof useMeshCore>;
 
@@ -289,8 +294,39 @@ function FhssGroup({ r, mc }: { r: McRadio; mc: MeshCoreApi }) {
             </>}
           </div>
         </>}
+        {r.read.hop_key != null && !r.read.via && <HopKeyBox key={r.id} r={r} mc={mc} />}
       </div>
     </>
+  );
+}
+
+/** The key that signs hopping beacons. It's set straight away and never saved by Forge. */
+function HopKeyBox({ r, mc }: { r: McRadio; mc: MeshCoreApi }) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [bad, setBad] = useState("");
+  const on = r.read.hop_key !== "off";
+  const set = async (k: string) => {
+    setBusy(true); setMsg(""); setBad("");
+    try { await mc.setHopKey(r.id, k); setMsg(k === "off" ? "The hopping key is off." : "The radio has the key. Copy it now if you need it for your other radios: it can't be read back."); }
+    catch (e) { setBad(String(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div className="f" style={{ gridColumn: "1 / -1" }}>
+      <label htmlFor="mc-hopkey">Hopping key: {on ? <>on, check code <span className="mono">{r.read.hop_key}</span></> : "off"}</label>
+      <span className="h">Optional. With a key set, the radio only follows hopping radios that have the same key. It doesn't encrypt messages. Radios with the same key show the same check code.</span>
+      <input id="mc-hopkey" type="text" className="mono" autoComplete="off" spellCheck={false} maxLength={32} placeholder="32 characters, 0-9 and a-f" value={key} onChange={(e) => { setKey(e.target.value.trim()); setMsg(""); }} />
+      <div className="row" style={{ justifyContent: "flex-start", marginTop: 6, flexWrap: "wrap" }}>
+        <button className="btn small" disabled={busy} onClick={() => { setKey(newHopKey()); setMsg("New key made. Set it on this radio, then paste the same key for each of the others."); setBad(""); }}>Make a new key</button>
+        <button className="btn small" disabled={!key} onClick={() => navigator.clipboard.writeText(key).then(() => setMsg("Key copied."), () => setBad("Couldn't copy the key. Select it and copy it by hand."))}>Copy</button>
+        <button className="btn small hot" disabled={busy || !hopKeyOk(key)} onClick={() => set(key)}>{busy ? "Setting…" : "Set key on this radio"}</button>
+        {on && <button className="btn small" disabled={busy} onClick={() => set("off")}>Turn key off</button>}
+      </div>
+      <span className="h">Set straight away, not with Write. Backups don't include it, so keep your own copy.</span>
+      {msg && <span className="h" role="status">{msg}</span>}
+      {bad && <div className="check bad" role="alert"><i>!</i>{bad}</div>}
+    </div>
   );
 }
 

@@ -104,6 +104,10 @@ export interface FirmwareTarget {
   hw_model_slug?: string | null;
   /** Meshtastic: the board updates through its UF2 drive. */
   requires_dfu?: boolean;
+  /** NOTORYX FHSS: the exact board names a radio running this build may report. */
+  reports?: string[];
+  /** NOTORYX FHSS: this board has hopped on a real radio. */
+  hopped?: boolean;
   files: FirmwareFile[];
 }
 
@@ -120,7 +124,8 @@ export interface FirmwareSystem {
 export interface Pack {
   root: string;
   source: string;
-  manifest: { id: string; created: string; systems: FirmwareSystem[] };
+  /** `edition` is set on packs that aren't the official firmware ("notoryx-fhss"). */
+  manifest: { id: string; created: string; edition?: string; systems: FirmwareSystem[] };
 }
 
 export interface Uf2Drive {
@@ -135,6 +140,6 @@ export interface EspStep { file: string; sha256: string; size: number; addr: num
 
 export interface EspPlan { chip: string; erase: boolean; steps: EspStep[]; needs_flash: number }
 
-export interface EspProgress { stage: "connecting" | "erasing" | "writing" | "checking" | "restarting"; step: number; steps: number; done: number; total: number }
+export interface EspProgress { stage: "connecting" | "buttons" | "erasing" | "writing" | "checking" | "restarting"; step: number; steps: number; done: number; total: number }
 
 export interface EspResult { chip: string; flash_bytes: number; mac?: string | null; written: number }

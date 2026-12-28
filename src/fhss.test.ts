@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  FHSS_DEFAULT, FHSS_US50, cycleSeconds, fhssText, frameAirtimeMs, maxBytesInSlot, maxOffsetKhz, parseFhss, parsePlan, planAdvisories,
+  FHSS_DEFAULT, FHSS_US50, cycleSeconds, fhssText, frameAirtimeMs, hopKeyOk, maxBytesInSlot, maxOffsetKhz, newHopKey, parseFhss, parsePlan, planAdvisories,
   planProblem, planText, spacingHz, thousandths, trimThousandths,
 } from "./fhss";
 
@@ -88,5 +88,15 @@ describe("hopping plan checks", () => {
     expect(planAdvisories({ ...FHSS_US50, count: 30, bwHz: 812500 }).join()).toMatch(/wider than 500 kHz/);
     expect(planAdvisories({ ...FHSS_US50, spacingSeed: 42 }).join()).toMatch(/spacing seed/);
     expect(planAdvisories({ ...FHSS_DEFAULT, sf: 12 }).join()).toMatch(/Every packet/);
+  });
+});
+
+describe("hopping key", () => {
+  it("makes keys the radio accepts, a new one each time", () => {
+    const a = newHopKey(), b = newHopKey();
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(a).not.toBe(b);
+    expect(hopKeyOk(a) && hopKeyOk(a.toUpperCase())).toBe(true);
+    for (const bad of ["", "off", a.slice(1), a + "0", "g" + a.slice(1)]) expect(hopKeyOk(bad)).toBe(false);
   });
 });

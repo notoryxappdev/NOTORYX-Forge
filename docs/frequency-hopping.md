@@ -4,8 +4,33 @@ Forge can read, set and roll out frequency hopping on MeshCore radios whose
 firmware supports it. A hopping radio moves between channels on a shared
 schedule instead of staying on one frequency.
 
-Hopping needs experimental MeshCore firmware built with hopping support.
-Radios on other firmware show no hopping setting.
+Hopping needs NOTORYX FHSS, an experimental MeshCore build with hopping
+support. Radios on other firmware show no hopping setting.
+
+## Installing NOTORYX FHSS
+
+The firmware comes as its own pack, separate from the official firmware.
+
+1. On the Firmware tab, choose **Import pack…** and pick the NOTORYX FHSS pack.
+2. Choose **NOTORYX FHSS** next to Meshtastic and MeshCore, find the board and
+   install it. Boards marked **Not tried yet** have a build that hasn't been run
+   on a real radio of that kind.
+3. A radio that has never hopped stays on its normal frequency until you turn
+   hopping on.
+
+Updates never cross over: a radio on NOTORYX FHSS is only offered newer
+NOTORYX FHSS, and any other radio is only offered the official release. To go
+back, turn hopping off, then install MeshCore from the same tab.
+
+`tools/build_fhss_pack.py` makes the pack from a folder of builds.
+
+## Hopping key
+
+From version 3.3 a radio can sign its hopping beacons with a key, and then only
+follows radios with the same key. It doesn't encrypt messages. The key box is on
+the radio's page under Frequency hopping. A radio never shows its key again, only
+a short check code, so Forge can't put the key in backups or team kits. Keep your
+own copy, and set the key again after a full install.
 
 ## The standard plan
 

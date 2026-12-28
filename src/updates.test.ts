@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardScore, compareVersions, isMatch, matchMeshCore, matchMeshtastic, mcVariant, newerFirmware, versionNums, type Latest } from "./updates";
+import { boardScore, choosePacks, compareVersions, isFhssVersion, isMatch, matchMeshCore, matchMeshtastic, mcVariant, newerFirmware, versionNums, type Latest } from "./updates";
 import type { McState } from "./mc";
 import type { FirmwareTarget, Pack, RadioState } from "./types";
 
@@ -125,5 +125,56 @@ describe("new packs", () => {
   });
   it("treats everything as new when Forge has no pack", () => {
     expect(newerFirmware(latest("2.7.30.abcdef0", "1.19.0"), null)).toHaveLength(2);
+  });
+});
+
+describe("NOTORYX FHSS stays apart from the official firmware", () => {
+  const own = (board: string, reports: string[], variant = "companion_radio_usb"): FirmwareTarget => ({ ...mc(board, variant, ["app", "merged"]), reports });
+  const fhss: Pack = { root: "/fhss", source: "imported", manifest: { id: "notoryx-fhss-1.19.0-fhss3.3", created: "2026-12-27", edition: "notoryx-fhss", systems: [
+    { system: "meshcore", channel: "experimental", version: "1.19.0-fhss3.3", license: "MIT", source_url: "", targets: [
+      own("Heltec_v3", ["Heltec V3"]), own("heltec_v4", ["Heltec V4 OLED", "Heltec V4.3 OLED"]),
+      own("WioTrackerL1", ["Seeed Wio Tracker L1"]), own("WioTrackerL1-1W", ["Seeed Wio Tracker L1"]),
+    ] },
+  ] } };
+  const st = (firmware: string, board = "Heltec V3") => ({ kind: "companion", firmware, board, target: { kind: "serial", port: "p" }, settings: {}, channels: [] }) as unknown as McState;
+
+  it("tells hopping builds from official ones", () => {
+    expect(isFhssVersion("v1.19.0-fhss3.3")).toBe(true);
+    expect(isFhssVersion("v1.19.0-81dbae5")).toBe(false);
+    expect(compareVersions("v1.19.0", "1.19.0-fhss3.3")).not.toBe(0);
+    expect(compareVersions("v1.19.0-fhss3.2", "1.19.0-fhss3.3")).toBe(-1);
+    expect(compareVersions("v1.19.0-fhss2", "1.19.0-fhss3.3")).toBe(-1);
+    expect(compareVersions("v1.19.0-fhss3.3-ui1", "1.19.0-fhss3.3")).toBe(0);
+    expect(compareVersions("v1.20.0-fhss1", "1.19.0-fhss3.3")).toBe(1);
+  });
+
+  it("uses the newest pack of each kind, whichever was imported last", () => {
+    expect(choosePacks([fhss, pack])).toEqual({ official: pack, fhss });
+    expect(choosePacks([pack, fhss])).toEqual({ official: pack, fhss });
+    expect(choosePacks([fhss])).toEqual({ official: null, fhss });
+    expect(choosePacks([])).toEqual({ official: null, fhss: null });
+  });
+
+  it("offers a hopping radio only NOTORYX updates", () => {
+    const m = matchMeshCore(st("v1.19.0-fhss3.2"), pack, null, fhss);
+    expect(isMatch(m) && [m.available, m.status, m.packRoot, m.fhss]).toEqual(["1.19.0-fhss3.3", "update", "/fhss", true]);
+    // Even with a build remembered from when it ran the official firmware.
+    const r = matchMeshCore(st("v1.19.0-fhss3.3"), pack, "Heltec_v3|companion_radio_usb", fhss);
+    expect(isMatch(r) && [r.packRoot, r.status]).toEqual(["/fhss", "current"]);
+    const none = matchMeshCore(st("v1.19.0-fhss3.2"), pack, null, null);
+    expect(!isMatch(none) && none.reason).toContain("Import the NOTORYX FHSS pack");
+  });
+
+  it("never offers hopping firmware to an official radio", () => {
+    const m = matchMeshCore(st("v1.18.0-81dbae5"), pack, null, fhss);
+    expect(isMatch(m) && [m.available, m.packRoot, m.fhss]).toEqual(["1.19.0", "/p", false]);
+    expect(isMatch(matchMeshCore(st("v1.18.0-81dbae5"), null, null, fhss))).toBe(false);
+  });
+
+  it("matches every name a board uses, and asks when two boards share one", () => {
+    const v4 = matchMeshCore(st("v1.19.0-fhss3.2", "Heltec V4.3 OLED"), null, null, fhss);
+    expect(isMatch(v4) && v4.target.board).toBe("heltec_v4");
+    const wio = matchMeshCore(st("v1.19.0-fhss3.2", "Seeed Wio Tracker L1"), null, null, fhss);
+    expect(!isMatch(wio) && wio.candidates?.map((t) => t.board)).toEqual(["WioTrackerL1", "WioTrackerL1-1W"]);
   });
 });

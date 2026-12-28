@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, onFlash } from "./api";
 import { BackupSheet, KeyLossGuard } from "./SafeFlash";
 import { ConnectTips } from "./TipViews";
-import { isConnectTrouble } from "./tips";
+import { BUTTONS_ASK, isConnectTrouble } from "./tips";
 import type { EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, Pack, PortInfo } from "./types";
 
 const MB = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
@@ -11,13 +11,25 @@ const hex = (n: number) => `0x${n.toString(16)}`;
 
 const STAGE: Record<EspProgress["stage"], string> = {
   connecting: "Putting the board in update mode…",
+  buttons: BUTTONS_ASK,
   erasing: "Erasing the whole chip…",
   writing: "Writing",
   checking: "Checking what was written",
   restarting: "Restarting the board…",
 };
 
-export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; system: "meshtastic" | "meshcore"; target: FirmwareTarget; onClose: () => void }) {
+/** Said wherever NOTORYX FHSS is about to go on a radio. */
+export function FhssNotice() {
+  return (
+    <div className="banner" role="note" style={{ marginBottom: 12 }}>
+      <b>Experimental firmware, not an official MeshCore release.</b>
+      <div style={{ marginTop: 4 }}>A radio that has never hopped stays on its normal frequency until you turn frequency hopping on. While it hops, it can't hear normal MeshCore radios and they can't hear it, so move your whole group together.</div>
+      <div style={{ marginTop: 4 }}>To go back, turn hopping off, then install MeshCore from the Firmware tab.</div>
+    </div>
+  );
+}
+
+export function EspFlashSheet({ pack, system, target, fhss = false, onClose }: { fhss?: boolean; pack: Pack; system: "meshtastic" | "meshcore"; target: FirmwareTarget; onClose: () => void }) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [looked, setLooked] = useState(false);
   const [port, setPort] = useState("");
@@ -35,14 +47,21 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
   const platform = target.platform ?? "";
   const name = target.name ?? target.board;
 
+  useEffect(() => onFlash(setProg), []);
+  // Keep looking: a board gets another port when it goes into update mode.
   useEffect(() => {
-    api.listPorts().then((p) => {
+    if (busy || done) return;
+    let on = true;
+    const look = () => api.listPorts().then((p) => {
+      if (!on) return;
       const likely = p.filter((x) => x.likely_radio);
       setPorts(likely); setLooked(true);
-      if (likely.length === 1) setPort(likely[0].port);
-    });
-    return onFlash(setProg);
-  }, []);
+      setPort((was) => likely.some((x) => x.port === was) ? was : likely.length === 1 ? likely[0].port : "");
+    }).catch(() => {});
+    look();
+    const t = setInterval(look, 1500);
+    return () => { on = false; clearInterval(t); };
+  }, [busy, done]);
   useEffect(() => {
     setPlan(null); setPlanErr(""); setOk(false);
     api.espPlan(system, target, platform, mode).then(setPlan).catch((e) => setPlanErr(String(e)));
@@ -66,12 +85,13 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
   return (<>
     <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="esp-h" onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}>
       <div className="modal" style={{ width: "min(620px, 100%)" }}>
-        <h2 id="esp-h">Install {system === "meshtastic" ? "Meshtastic" : "MeshCore"} on a {name}</h2>
+        <h2 id="esp-h">Install {fhss ? "NOTORYX FHSS" : system === "meshtastic" ? "Meshtastic" : "MeshCore"} on a {name}</h2>
+        {fhss && <FhssNotice />}
         <p className="sub" style={{ margin: "0 0 12px" }}>Over USB. Every file's checksum is checked before the board is touched, and Forge stops if the board's chip or flash size doesn't match this firmware.</p>
 
         <div className="lbl">Board's port</div>
         <div className="espports">
-          {ports.length === 0 && <span className="sub">No likely boards found. Try the tips below, then close this and open it again.</span>}
+          {ports.length === 0 && <span className="sub">No likely boards found. Try the tips below. Forge keeps looking.</span>}
           {ports.map((p) => (
             <label key={p.port} className={`espport${port === p.port ? " on" : ""}`}>
               <input type="radio" name="esp-port" checked={port === p.port} onChange={() => setPort(p.port)} disabled={!!busy} />
@@ -85,7 +105,7 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
         <div className="espmodes">
           <label className={`espport${mode === "update" ? " on" : ""}`}>
             <input type="radio" name="esp-mode" checked={mode === "update"} onChange={() => setMode("update")} disabled={!!busy} />
-            <span><b>Update</b><br /><span className="sub">Writes only the app. The radio keeps its settings, keys and node list. Use this when the board already runs {system === "meshtastic" ? "Meshtastic" : "MeshCore"}.</span></span>
+            <span><b>Update</b><br /><span className="sub">Writes only the app. The radio keeps its settings, keys and node list. Use this when the board already runs {system === "meshtastic" ? "Meshtastic" : fhss ? "MeshCore or NOTORYX FHSS" : "MeshCore"}.</span></span>
           </label>
           <label className={`espport${mode === "full" ? " on" : ""}`}>
             <input type="radio" name="esp-mode" checked={mode === "full"} onChange={() => setMode("full")} disabled={!!busy} />
@@ -116,7 +136,7 @@ export function EspFlashSheet({ pack, system, target, onClose }: { pack: Pack; s
 
         {prog && busy === "flash" && (
           <div style={{ marginTop: 12 }} aria-live="polite">
-            <div className="sub">{STAGE[prog.stage]}{prog.stage === "writing" || prog.stage === "checking" ? ` part ${prog.step} of ${prog.steps}${prog.stage === "writing" ? ` · ${pct}%` : ""}` : ""}</div>
+            <div className="sub" style={prog.stage === "buttons" ? { color: "var(--heat)", fontWeight: 600 } : undefined}>{STAGE[prog.stage]}{prog.stage === "writing" || prog.stage === "checking" ? ` part ${prog.step} of ${prog.steps}${prog.stage === "writing" ? ` · ${pct}%` : ""}` : ""}</div>
             <div className="bar-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div className="bar-fill" style={{ width: `${prog.stage === "writing" ? pct : prog.stage === "checking" || prog.stage === "restarting" ? 100 : 0}%` }} /></div>
           </div>
         )}
