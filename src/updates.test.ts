@@ -163,6 +163,8 @@ describe("NOTORYX FHSS stays apart from the official firmware", () => {
     expect(compareVersions("v1.19.0", "1.19.0-fhss3.3")).not.toBe(0);
     expect(compareVersions("v1.19.0-fhss3.2", "1.19.0-fhss3.3")).toBe(-1);
     expect(compareVersions("v1.19.0-fhss2", "1.19.0-fhss3.3")).toBe(-1);
+    expect(compareVersions("v1.19.0-fhss3.3-ui1", "1.19.0-fhss3.4")).toBe(-1);
+    expect(compareVersions("v1.19.0-fhss3.4-ui1", "1.19.0-fhss3.4")).toBe(0);
     expect(compareVersions("v1.19.0-fhss3.3-ui1", "1.19.0-fhss3.3")).toBe(0);
     expect(compareVersions("v1.20.0-fhss1", "1.19.0-fhss3.3")).toBe(1);
   });
