@@ -59,7 +59,10 @@ body { background: var(--ink); color: var(--text); font-family: var(--f-ui); fon
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--molten); outline-offset: 1px; }
 
-.app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
+/* The tab takes the space left over, however many notice bars are above it. */
+.app { display: flex; flex-direction: column; height: 100%; }
+.app > * { flex: none; }
+.app > .main { flex: 1 1 0; }
 .top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--steel); border-bottom: 1px solid var(--rim); }
 .brand { display: flex; align-items: center; gap: 8px; font-family: var(--f-head); font-weight: 600; letter-spacing: .05em; }
 .brand img { width: 26px; height: 26px; border-radius: 6px; filter: var(--icon-filter); }
@@ -171,6 +174,9 @@ h2 { font-family: var(--f-head); font-weight: 600; font-size: 17px; margin: 18px
 .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; flex-wrap: wrap; }
 
 .page { padding: 20px 24px; overflow: auto; grid-column: 1 / -1; }
+/* Several pages on one tab: they scroll together, not each on its own. */
+.main.stack { display: block; overflow: auto; }
+.main.stack > .page { overflow: visible; }
 .connect { max-width: 720px; margin: 40px auto; display: flex; flex-direction: column; gap: 14px; }
 .ports { display: flex; flex-direction: column; gap: 6px; }
 .port { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--rim); border-radius: 9px; background: var(--steel); }

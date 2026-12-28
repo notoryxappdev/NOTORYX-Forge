@@ -370,7 +370,7 @@ export default function App() {
       </div>}
       {tab === "fleet" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FleetView packVersions={{ ...Object.fromEntries((fw.pack?.manifest.systems ?? []).map((s) => [s.system, s.version])), fhss: fw.fhss?.manifest.systems[0]?.version }} /></div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView radios={openRadios} onUse={useSnapshot} /></div>}
-      {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
+      {tab === "firmware" && <div className="main stack">
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
         {error && <div className="page" style={{ paddingTop: 8, paddingBottom: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div>{isConnectTrouble(error) && <ConnectTips open />}</div>}
         <div className="page" style={{ paddingBottom: 0 }}><div className="card">
