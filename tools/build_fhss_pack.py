@@ -28,14 +28,14 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.19.0-fhss3.3"
+VERSION = "1.19.0-fhss3.4"
 EDITION = "notoryx-fhss"
 ROLES = {"ble": ("companion", "companion_radio_ble"), "usb": ("companion", "companion_radio_usb"), "repeater": ("repeater", "repeater")}
 # The USB build that starts on the hopping page. Its variant ends like the USB one's, so Forge
 # offers both to a USB radio and asks once which it should have. Its version has a suffix.
 SCREEN, SCREEN_SUFFIX = "usb-screen", "-ui1"
 SCREEN_ROLE = ("companion", "hopping_screen_companion_radio_usb")
-SCREEN_HOPPED = {"heltec_tracker_v2", "heltec_v4"}  # boards whose hopping screen build has hopped on a real radio
+SCREEN_HOPPED = {"Heltec_t096", "heltec_tracker_v2", "heltec_v4", "RAK_4631"}  # boards whose hopping screen build has hopped on a real radio
 
 # build name: (chip, name shown, names the radio may report, has hopped on a real radio)
 BOARDS = {
@@ -141,6 +141,7 @@ def main() -> None:
         "Experimental firmware: MeshCore changed by NOTORYX to add frequency hopping. It is not an official MeshCore release,\n"
         "and NOTORYX isn't made by or affiliated with MeshCore.\n\n"
         "MeshCore is MIT licensed; see MeshCore-MIT.txt. Its source: https://github.com/meshcore-dev/MeshCore\n"
+        "The source with the hopping changes: https://github.com/notoryxappdev/NOTORYX-FHSS-Firmware\n"
     ).encode()
     with zipfile.ZipFile(args.out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for rel, data in sorted(files.items()):
