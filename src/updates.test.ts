@@ -196,4 +196,14 @@ describe("NOTORYX FHSS stays apart from the official firmware", () => {
     const wio = matchMeshCore(st("v1.19.0-fhss3.2", "Seeed Wio Tracker L1"), null, null, fhss);
     expect(!isMatch(wio) && wio.candidates?.map((t) => t.board)).toEqual(["WioTrackerL1", "WioTrackerL1-1W"]);
   });
+
+  it("asks once whether a USB radio should have the hopping screen build", () => {
+    const screen = "hopping_screen_companion_radio_usb", sys = fhss.manifest.systems[0];
+    const both: Pack = { ...fhss, manifest: { ...fhss.manifest, systems: [{ ...sys, targets: [...sys.targets, own("heltec_v4", ["Heltec V4 OLED"], screen)] }] } };
+    const v4 = st("v1.19.0-fhss3.3-ui1", "Heltec V4 OLED");
+    const ask = matchMeshCore(v4, null, null, both);
+    expect(!isMatch(ask) && ask.candidates?.map((t) => t.variant)).toEqual(["companion_radio_usb", screen]);
+    const m = matchMeshCore(v4, null, `heltec_v4|${screen}`, both);
+    expect(isMatch(m) && [m.target.variant, m.status]).toEqual([screen, "current"]);
+  });
 });

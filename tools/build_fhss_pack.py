@@ -9,6 +9,7 @@ firmware choice.
 
 DIR has one folder per board, with ble/, usb/ and repeater/ inside, each
 holding firmware.uf2 (nRF52) or firmware.bin and firmware-merged.bin (ESP32).
+Some boards also have usb-screen/, the USB build that starts on the hopping page.
 Every file is checked for the right version before it goes in.
 
 The zip keeps its files under notoryx-fhss/ instead of firmware/, so a Forge
@@ -30,6 +31,11 @@ from pathlib import Path
 VERSION = "1.19.0-fhss3.3"
 EDITION = "notoryx-fhss"
 ROLES = {"ble": ("companion", "companion_radio_ble"), "usb": ("companion", "companion_radio_usb"), "repeater": ("repeater", "repeater")}
+# The USB build that starts on the hopping page. Its variant ends like the USB one's, so Forge
+# offers both to a USB radio and asks once which it should have. Its version has a suffix.
+SCREEN, SCREEN_SUFFIX = "usb-screen", "-ui1"
+SCREEN_ROLE = ("companion", "hopping_screen_companion_radio_usb")
+SCREEN_HOPPED = {"heltec_tracker_v2", "heltec_v4"}  # boards whose hopping screen build has hopped on a real radio
 
 # build name: (chip, name shown, names the radio may report, has hopped on a real radio)
 BOARDS = {
@@ -82,22 +88,26 @@ def collect(builds: Path, version: str) -> tuple[dict[str, bytes], list[dict]]:
     for board in sorted(found, key=str.lower):
         chip, name, reports, hopped = BOARDS[board]
         want = [("firmware.uf2", "uf2")] if chip == "nrf52840" else [("firmware.bin", "app"), ("firmware-merged.bin", "merged")]
-        for folder, (role, variant) in ROLES.items():
+        for folder, (role, variant) in {**ROLES, SCREEN: SCREEN_ROLE}.items():
+            screen = folder == SCREEN
+            build_version = version + (SCREEN_SUFFIX if screen else "")
             if not (builds / board / folder).is_dir():
+                if screen:
+                    continue
                 print(f"  no {folder} build for {board}")
                 continue
-            entry = {"board": board, "name": name, "reports": reports, "hopped": hopped, "platform": chip, "role": role, "variant": variant, "files": []}
+            entry = {"board": board, "name": name, "reports": reports, "hopped": board in SCREEN_HOPPED if screen else hopped, "platform": chip, "role": role, "variant": variant, "files": []}
             for src, part in want:
                 p = builds / board / folder / src
                 if not p.is_file():
                     sys.exit(f"Missing {p}")
                 data = p.read_bytes()
                 body = payload(data, src)
-                if f"v{version}".encode() + b"\0" not in body:
-                    sys.exit(f"{p} isn't version {version}")
+                if f"v{build_version}".encode() + b"\0" not in body:
+                    sys.exit(f"{p} isn't version {build_version}")
                 if not any(r.encode() in body for r in reports):
                     sys.exit(f"{p} doesn't name its board as {' or '.join(reports)}")
-                rel = f"meshcore/{version}/{role}/{board}_{variant}-v{version}{'-merged' if part == 'merged' else ''}{p.suffix}"
+                rel = f"meshcore/{version}/{role}/{board}_{variant}-v{build_version}{'-merged' if part == 'merged' else ''}{p.suffix}"
                 files[rel] = data
                 entry["files"].append({"file": rel, "part": part, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
             targets.append(entry)

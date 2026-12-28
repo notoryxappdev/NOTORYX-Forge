@@ -440,7 +440,7 @@ fn mc_snapshot_load(app: AppHandle, file: String) -> R<snapshots::McSnapshot> {
 #[tauri::command]
 async fn esp_identify(forge: State<'_, Forge>, port: String) -> R<esp::EspResult> {
     if port_in_use(&forge, &port) {
-        return Err("That port is open as a radio. Close it on the Radios tab first.".into());
+        return Err("That port is open as a radio. Close it on the Program tab first.".into());
     }
     blocking(move || esp::identify(&port)).await
 }
@@ -458,7 +458,7 @@ async fn esp_flash(
     mode: esp::Mode,
 ) -> R<esp::EspResult> {
     if port_in_use(&forge, &port) {
-        return Err("That port is open as a radio. Close it on the Radios tab first.".into());
+        return Err("That port is open as a radio. Close it on the Program tab first.".into());
     }
     // The plan is worked out again here, from the pack, not taken from the window.
     let plan = esp::plan(&system, &target, &platform, mode).map_err(err)?;
