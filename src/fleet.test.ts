@@ -28,6 +28,8 @@ describe("updateDue", () => {
     expect(updateDue("2.7.24.1a2b3c4", "2.7.26.54e0d8d")).toBe(true);
     expect(updateDue("2.7.26.54e0d8d", "2.7.26.54e0d8d")).toBe(false);
     expect(updateDue("v1.18.0", "1.19.0")).toBe(true);
+    expect(updateDue("v1.19.0-mybuild", "1.20.0")).toBe(false);
+    expect(updateDue("v1.19.0-fhss3.2", "1.19.0-fhss3.3")).toBe(true);
     expect(updateDue("", "1.19.0")).toBe(false);
     expect(updateDue("1.19.0", undefined)).toBe(false);
   });

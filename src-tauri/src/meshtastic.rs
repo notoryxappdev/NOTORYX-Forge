@@ -92,6 +92,9 @@ pub struct Session {
 /// How long a radio gets to send its first Meshtastic frame before we decide
 /// it isn't one (a MeshCore radio, a board in update mode, or another device).
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(13);
+/// A radio still silent after this long is also asked whether it runs MeshCore,
+/// and once more later in case it was starting up.
+const ASK_MESHCORE: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
 /// Over Bluetooth, repeat the config request this often until the radio answers.
 const BLE_ASK_AGAIN: Duration = Duration::from_secs(3);
 
@@ -109,15 +112,19 @@ pub fn update_mode_msg(port: &str) -> String {
 
 pub fn not_meshtastic_msg(port: &str, heard_text: bool) -> String {
     let what = if heard_text {
-        "It's sending text, but not Meshtastic data."
+        "It's sending something, but not Meshtastic data."
     } else {
         "It didn't answer at all."
     };
     format!(
         "{port} doesn't look like a Meshtastic radio. {what} It may be a MeshCore radio \
          (switch to MeshCore at the top), a board in update mode, \
-         or another USB device. Forge sent it nothing else and let go of the port."
+         or another USB device. Forge only asked it what it is, then let go of the port."
     )
+}
+
+pub fn runs_meshcore_msg(port: &str) -> String {
+    format!("{port} runs MeshCore firmware, not Meshtastic. Switch to MeshCore at the top to open it.")
 }
 
 impl Session {
@@ -168,6 +175,10 @@ impl Session {
                     Some(Heard::MeshCore) => bail!(not_meshtastic_msg(&label, true)),
                     None => {}
                 }
+                if l.is_meshcore() {
+                    log("link", &format!("{label} runs MeshCore firmware"));
+                    bail!(runs_meshcore_msg(&label));
+                }
             }
             l.wake()?;
             self.link = Some(l);
@@ -184,7 +195,18 @@ impl Session {
         let deadline = started + Duration::from_secs(45);
         let ble = matches!(self.target, Target::Ble { .. });
         let mut asked = 1u32;
+        let mut asked_mc = 0;
         loop {
+            if !self.spoke_meshtastic && !ble {
+                if link.is_meshcore() {
+                    log("link", &format!("{label} runs MeshCore firmware"));
+                    bail!(runs_meshcore_msg(&label));
+                }
+                if ASK_MESHCORE.get(asked_mc).is_some_and(|t| started.elapsed() > *t) {
+                    asked_mc += 1;
+                    link.ask_meshcore()?;
+                }
+            }
             // Right after a Bluetooth connection (especially a fresh pairing) the
             // radio sometimes misses the first requests; keep asking every few seconds.
             if ble && !self.spoke_meshtastic && started.elapsed() > BLE_ASK_AGAIN * asked {
@@ -196,7 +218,7 @@ impl Session {
                 if ble {
                     bail!("{label} connected over Bluetooth but didn't send its settings. Try Read again; if it keeps happening, turn the radio off and on.");
                 }
-                bail!(not_meshtastic_msg(&label, heard_text));
+                bail!(not_meshtastic_msg(&label, heard_text || link.heard_data()));
             }
             if Instant::now() > deadline {
                 bail!("The radio started sending its settings but didn't finish. Check the cable and try Read again.");
@@ -907,8 +929,34 @@ mod tests {
         let t = Instant::now();
         let err = s.read(&|_, _| {}).unwrap_err().to_string();
         assert!(err.contains("doesn't look like a Meshtastic radio"), "{err}");
-        assert!(err.contains("sending text"), "{err}");
+        assert!(err.contains("sending something"), "{err}");
         assert!(t.elapsed() < Duration::from_secs(20));
+        assert!(!s.spoke_meshtastic);
+    }
+
+    /// A quiet MeshCore radio is asked what it is and let go early, instead of
+    /// waiting out the whole first-frame time.
+    #[test]
+    fn a_quiet_meshcore_radio_is_recognised_early() {
+        use std::io::{Read as _, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let (mut got, mut b) = (Vec::new(), [0u8; 256]);
+            while let Ok(n @ 1..) = c.read(&mut b) {
+                got.extend_from_slice(&b[..n]);
+                if got.windows(5).any(|w| w == [b'<', 2, 0, 22, crate::meshcore::APP_PROTOCOL]) {
+                    let _ = c.write_all(&[b'>', 4, 0, 13, 14, 0, 40]);
+                    got.clear();
+                }
+            }
+        });
+        let mut s = Session::new(Target::Tcp { host: "127.0.0.1".into(), port: Some(port) });
+        let t = Instant::now();
+        let err = s.read(&|_, _| {}).unwrap_err().to_string();
+        assert!(err.contains("runs MeshCore firmware"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
         assert!(!s.spoke_meshtastic);
     }
 }

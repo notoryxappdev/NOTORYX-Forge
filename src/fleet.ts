@@ -4,7 +4,7 @@ import type { Change, Json, RadioState, SnapshotEntry } from "./types";
 import { changes, draftOf } from "./model";
 import { draftOfMc, mcChanges, type McState } from "./mc";
 import { parseFhss, planText } from "./fhss";
-import { compareVersions } from "./updates";
+import { compareVersions, isCustomVersion } from "./updates";
 
 export type System = "meshtastic" | "meshcore";
 
@@ -92,9 +92,9 @@ export function hoppingRollout(radios: { name: string; d: Details }[]): HoppingR
   return { plans, off, cannot, infrastructureFirst };
 }
 
-/** Whether the firmware pack has something newer than this radio runs. */
+/** Whether the firmware pack has something newer than this radio runs. Custom firmware is never due. */
 export function updateDue(radioFw: string, packVersion: string | undefined): boolean {
-  if (!radioFw || !packVersion) return false;
+  if (!radioFw || !packVersion || isCustomVersion(radioFw)) return false;
   return compareVersions(packVersion, radioFw.replace(/^v/, "")) > 0;
 }
 

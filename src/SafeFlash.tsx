@@ -336,6 +336,7 @@ export function SafeFlashSheet({ item, edits, onRunning, onClosed, onReopened, o
         <p className="sub" style={{ margin: "0 0 8px" }}>Forge saves this radio to a locked file and checks it, installs the firmware, puts everything back, then reads the radio to compare. Nothing is installed unless the backup checks out.</p>
         <Contents b={b} />
         <div className="kv" style={{ marginTop: 5 }}><span>Installing</span><span>{j.match.available} · {j.match.target.name ?? j.match.target.board}</span></div>
+        {j.match.status === "custom" && <p className="bad" style={{ margin: "8px 0 0" }}>This radio runs custom firmware ({j.match.installed}). Installing the official {j.match.available} replaces it, and anything it adds stops working. Forge can't put the custom firmware back.</p>}
         <div className="espmodes" style={{ marginTop: 12 }}>
           <label className={`espport${full ? "" : " on"}`}><input type="radio" name="sf-mode" checked={!full} onChange={() => setMode("update")} />
             <span><b>Update</b><br /><span className="sub">Writes only the app. The radio keeps its settings and keys; the backup is there in case something goes wrong.</span></span></label>

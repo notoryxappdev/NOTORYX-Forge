@@ -279,6 +279,16 @@ describe("guided flash, MeshCore", () => {
     expect(rep.notRestored).toEqual([{ what: "old.only", why: expect.stringMatching(/doesn't have it/) }]);
   });
 
+  it("notices when custom firmware with the same release number is still there", async () => {
+    const custom = "v1.18.0-mybuild";
+    const r = new Pretend({ mc: { ...mcRadio(), firmware: custom } });
+    r.installs = custom;
+    const j = job("meshcore", "update");
+    j.match = { ...j.match, installed: custom, available: "1.18.0", status: "custom" };
+    await expect(run(r, j, go)).rejects.toThrow(/came back on v1\.18\.0-mybuild/);
+    expect(j).toMatchObject({ at: "check", wrongVersion: true });
+  });
+
   it("loses only the value the radio refuses", async () => {
     const r = new Pretend({ mc: mcRadio("repeater") });
     r.refuses = ["tx"];

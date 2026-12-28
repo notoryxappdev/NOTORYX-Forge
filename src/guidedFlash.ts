@@ -182,7 +182,8 @@ async function check(io: FlashIo, job: Job, o: RunOptions) {
   }
 
   const now = versionOf(job.system, st);
-  job.wrongVersion = compareVersions(now, job.match.available) !== 0;
+  // Custom firmware can share the official release's number, so still being on it counts as not installed.
+  job.wrongVersion = compareVersions(now, job.match.available) !== 0 || (job.match.status === "custom" && now === job.match.installed);
   if (job.wrongVersion && !o.anyVersion) throw new Error(`The radio came back on ${now || "an unknown version"}, not ${job.match.available}. The new firmware may not have been installed.`);
 }
 
