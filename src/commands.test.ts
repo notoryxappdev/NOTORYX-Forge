@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_COMMAND, MAX_SAVED, carriesSecret, cleanSaved, commandProblem, commandWarnings, onlyReads } from "./commands";
+import { MAX_COMMAND, MAX_SAVED, carriesSecret, cleanSaved, commandProblem, commandWarnings, notRun, onlyReads } from "./commands";
 
 const here = { remote: false, network: false };
 const mesh = { remote: true, network: false };
@@ -41,5 +41,10 @@ describe("typed commands", () => {
     expect(cleanSaved(["ver", " ver ", "", 3, "password x", "a\nb", "sparkle on"])).toEqual(["ver", "sparkle on"]);
     expect(cleanSaved("nope")).toEqual([]);
     expect(cleanSaved(Array.from({ length: 50 }, (_, i) => `c${i}`))).toHaveLength(MAX_SAVED);
+  });
+  it("knows when the radio didn't run a command", () => {
+    for (const text of ["Unknown command", "unknown command: sparkel", "Error: unknown command", "unknown config: x"]) expect(notRun({ status: "reply", text }), text).toBe(true);
+    expect(notRun({ status: "refused", text: "" })).toBe(true);
+    for (const text of ["OK", "", "> 22", "set, 2 unknown command slots left"]) expect(notRun({ status: "reply", text }), text).toBe(false);
   });
 });

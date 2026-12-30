@@ -9,7 +9,7 @@ import {
 import { api } from "./api";
 import { KitFileButtons } from "./KitFile";
 import { Commands } from "./CommandsPage";
-import { MAX_SAID, type Said } from "./commands";
+import { MAX_SAID, notRun, type Said } from "./commands";
 import { ChangeList } from "./ChangeList";
 import { rememberPortName } from "./Views";
 import { kitCantHop, kitWriteOrder,
@@ -45,7 +45,7 @@ export function useMeshCore() {
       waiting: false, stale: t.stale || stale,
       said: [...t.said, { n: (t.said[t.said.length - 1]?.n ?? 0) + 1, at: new Date().toLocaleTimeString([], { hour12: false }), command, ...s }].slice(-MAX_SAID),
     }));
-    try { const reply = await api.mcCommand(id, command, sure); done({ reply }, reply.status === "disconnected" || (changes && reply.status !== "refused")); }
+    try { const reply = await api.mcCommand(id, command, sure); done({ reply }, reply.status === "disconnected" || (changes && !notRun(reply))); }
     catch (e) { done({ error: String(e) }, false); }
   };
   const fresh = (id: string) => setTalk((all) => (all[id]?.stale ? { ...all, [id]: { ...all[id], stale: false } } : all));

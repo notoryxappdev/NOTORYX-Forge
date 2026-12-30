@@ -24,6 +24,9 @@ export function commandProblem(text: string): string | undefined {
 /** Only asks for information, as far as Forge can tell. */
 export const onlyReads = (text: string) => /^(get|ver|board|help|clock|neighbors|stats[\w-]*)(\s|$)/i.test(text.trim()) && !/^clock\s+\S/i.test(text.trim());
 
+/** The radio didn't run it, so nothing on it changed. */
+export const notRun = (r: McReply) => r.status === "refused" || /^(error:?\s*)?unknown (command|config|setting)\b/i.test(r.text.trim());
+
 /** Carries a password or a key, so it's never saved. */
 export const carriesSecret = (text: string) => !/^get\s/i.test(text.trim()) && /passw|passphrase|secret|prv|psk|\bpwd\b|key|\bpin\b/i.test(text);
 
