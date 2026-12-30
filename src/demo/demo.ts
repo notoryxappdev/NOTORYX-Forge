@@ -229,6 +229,7 @@ export async function espFlash(mode: EspMode, port?: string): Promise<EspResult>
 // A demo MeshCore companion radio.
 import type { McContact, McPlan, McState, McWriteResult } from "../mc";
 import type { Latest } from "../updates";
+import type { McReply } from "../commands";
 import type { PackDownload, UpdateStarted } from "../api";
 const mcRadios = new Map<string, McState>();
 const mcSample = (n: number): McState => ({
@@ -264,6 +265,23 @@ export async function mcConnect(t: Target) {
   mcRadios.set(id, st);
   log(id, "read", `MeshCore ${st.kind}: ${Object.keys(st.settings).length} settings, ${st.channels.length} channels — 0.7 s`);
   return { id, state: clone(st) };
+}
+/** The demo's made-up firmware has a few extra commands, like a custom build would. */
+export async function mcCommand(id: string, command: string): Promise<McReply> {
+  const st = mcRadios.get(id)!;
+  const [first, name, ...rest] = command.split(/\s+/);
+  const value = rest.join(" ");
+  log(id, "command", `Sent "${first}${/^(get|set)$/i.test(first) && name ? ` ${name}` : ""}${rest.length || (name && !/^(get|set)$/i.test(first)) ? " …" : ""}"${st.via ? " over the mesh" : ""}`);
+  await wait(st.via ? 1500 : 350);
+  const say = (text: string): McReply => ({ status: "reply", text });
+  if (command === "ver") return say(`${st.firmware} (Build: ${st.build_date})`);
+  if (command === "board") return say(st.board);
+  if (command === "sparkle list") return say("pattern 1: rainbow\npattern 2: glitter\n2 patterns");
+  if (first === "sparkle") return { status: "silent", text: "" };
+  if (command === "reboot") return { status: "disconnected", text: "" };
+  if (first === "get" && name) return say(name in st.settings ? `> ${st.settings[name]}` : `??: ${name}`);
+  if (first === "set" && name in st.settings && value) { st.settings[name] = value; return say("OK"); }
+  return say("Unknown command");
 }
 export const mcRead = async (id: string) => clone(mcRadios.get(id)!);
 export async function mcWrite(id: string, plan: McPlan): Promise<McWriteResult> {

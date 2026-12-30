@@ -9,6 +9,7 @@ import * as demo from "./demo/demo";
 import type { McContact, McPlan, McState, McWriteResult } from "./mc";
 import type { Latest } from "./updates";
 import type { ChannelSet } from "./share";
+import type { McReply } from "./commands";
 
 export interface UpdateStarted { method: "esp" | "uf2" | "needs_reset"; port: string }
 export interface PackDownload { done: number; total: number; stage: "downloading" | "checking" | "done" }
@@ -48,6 +49,9 @@ export const api = {
   mcRead: (id: string): Promise<McState> => (inApp ? invoke("mc_read", { id }) : demo.mcRead(id)),
   mcChanges: (id: string, plan: McPlan): Promise<Change[]> => (inApp ? invoke("mc_changes", { id, plan }) : Promise.resolve([])),
   mcSetHopKey: (id: string, key: string): Promise<McState> => (inApp ? invoke("mc_set_hop_key", { id, key }) : demo.mcSetHopKey(id, key)),
+  /** Run any command the radio's firmware knows. `networkOk`: the user agreed to a private key crossing the network. */
+  mcCommand: (id: string, command: string, networkOk: boolean): Promise<McReply> =>
+    inApp ? invoke("mc_command", { id, command, networkOk }) : demo.mcCommand(id, command),
   mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
   mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
   /** Repeaters and room servers the companion radio knows. */

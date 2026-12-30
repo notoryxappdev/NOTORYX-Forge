@@ -8,6 +8,8 @@ import {
 } from "./fhss";
 import { api } from "./api";
 import { KitFileButtons } from "./KitFile";
+import { Commands } from "./CommandsPage";
+import { MAX_SAID, type Said } from "./commands";
 import { ChangeList } from "./ChangeList";
 import { rememberPortName } from "./Views";
 import { kitCantHop, kitWriteOrder,
@@ -22,6 +24,9 @@ export interface McRadio { id: string; read: McState; draft: McDraft }
 
 const kindLabel = (k: string) => ({ companion: "Companion", repeater: "Repeater", room_server: "Room server", sensor: "Sensor" } as Record<string, string>)[k] ?? k;
 
+/** What was typed to a radio on the Commands page. */
+export interface Talk { said: Said[]; waiting: boolean; stale: boolean }
+
 /** All MeshCore state for the app, in one place. */
 export function useMeshCore() {
   const [radios, setRadios] = useState<McRadio[]>([]);
@@ -30,7 +35,20 @@ export function useMeshCore() {
   const [error, setError] = useState("");
   const [kit, setKit] = useState<McKit>(newMcKit);
   const [nums, setNums] = useState<Record<string, number>>({});
+  const [talk, setTalk] = useState<Record<string, Talk>>({});
   const radio = radios.find((r) => r.id === cur);
+  const chat = (id: string, fn: (t: Talk) => Talk) => setTalk((all) => ({ ...all, [id]: fn(all[id] ?? { said: [], waiting: false, stale: false }) }));
+  /** Send a typed command and keep it with its reply. `changes`: it may have changed the radio's settings. */
+  const runCommand = async (id: string, command: string, sure: boolean, changes: boolean) => {
+    chat(id, (t) => ({ ...t, waiting: true }));
+    const done = (s: Partial<Said>, stale: boolean) => chat(id, (t) => ({
+      waiting: false, stale: t.stale || stale,
+      said: [...t.said, { n: (t.said[t.said.length - 1]?.n ?? 0) + 1, at: new Date().toLocaleTimeString([], { hour12: false }), command, ...s }].slice(-MAX_SAID),
+    }));
+    try { const reply = await api.mcCommand(id, command, sure); done({ reply }, reply.status === "disconnected" || (changes && reply.status !== "refused")); }
+    catch (e) { done({ error: String(e) }, false); }
+  };
+  const fresh = (id: string) => setTalk((all) => (all[id]?.stale ? { ...all, [id]: { ...all[id], stale: false } } : all));
 
   const put = (id: string, st: McState) => setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: st, draft: draftOfMc(st) }]);
   const connect = async (t: Target): Promise<boolean> => {
@@ -70,7 +88,7 @@ export function useMeshCore() {
   const readAgain = async () => {
     if (!radio) return;
     setBusy(true);
-    try { const st = await api.mcRead(radio.id); setRadios((rs) => rs.map((r) => (r.id === radio.id ? { id: r.id, read: st, draft: draftOfMc(st) } : r))); }
+    try { const st = await api.mcRead(radio.id); setRadios((rs) => rs.map((r) => (r.id === radio.id ? { id: r.id, read: st, draft: draftOfMc(st) } : r))); fresh(radio.id); }
     catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const close = async (id: string) => {
@@ -78,24 +96,25 @@ export function useMeshCore() {
     // Radios read over the mesh go with the companion that reached them.
     const gone = (r: McRadio) => r.id === id || r.id.endsWith(` via ${id}`);
     setRadios((rs) => rs.filter((r) => !gone(r)));
+    setTalk((all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== id && !k.endsWith(` via ${id}`))));
     if (id === cur || cur.endsWith(` via ${id}`)) setCur("");
   };
   /** A repeater or room server read over the mesh: open it and show it. */
   const openRemote = (id: string, st: McState) => { put(id, st); setCur(id); };
-  const written = (id: string, after: McState) => setRadios((rs) => rs.map((r) => (r.id === id ? { id, read: after, draft: draftOfMc(after) } : r)));
+  const written = (id: string, after: McState) => { setRadios((rs) => rs.map((r) => (r.id === id ? { id, read: after, draft: draftOfMc(after) } : r))); fresh(id); };
   /** Forget a radio Forge already let go of (a firmware update closes it). */
   const drop = (id: string) => { setRadios((rs) => rs.filter((r) => r.id !== id)); setCur((c) => (c === id ? "" : c)); };
   /** Add a radio opened elsewhere (after an update, or by Open every radio). */
   const adopt = (id: string, st: McState) => { put(id, st); setCur((c) => c || id); };
   /** Replace a radio's draft (a restored snapshot or a copy from another radio). */
   const setDraft = (id: string, draft: McDraft) => setRadios((rs) => rs.map((r) => (r.id === id ? { ...r, draft } : r)));
-  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, setHopKey, readAgain, close, written, drop, adopt, setDraft, kit, setKit, nums, setNums, openRemote };
+  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, setHopKey, readAgain, close, written, drop, adopt, setDraft, kit, setKit, nums, setNums, openRemote, talk, runCommand };
 }
 export type MeshCoreApi = ReturnType<typeof useMeshCore>;
 
 // ---------- Editor ----------
 
-type Group = "identity" | "radio" | "channels" | "timing" | "repeater" | "security" | "advanced";
+type Group = "identity" | "radio" | "channels" | "timing" | "repeater" | "security" | "advanced" | "commands";
 const GROUPS: { id: Group; title: string; companion: boolean; cli: boolean }[] = [
   { id: "identity", title: "Name and place", companion: true, cli: true },
   { id: "radio", title: "Radio", companion: true, cli: true },
@@ -104,6 +123,7 @@ const GROUPS: { id: Group; title: string; companion: boolean; cli: boolean }[] =
   { id: "security", title: "Passwords and PIN", companion: true, cli: true },
   { id: "timing", title: "Timing", companion: true, cli: true },
   { id: "advanced", title: "Advanced", companion: true, cli: true },
+  { id: "commands", title: "Commands", companion: true, cli: true },
 ];
 
 export function McProgram({ mc, firmware }: { mc: MeshCoreApi; firmware?: ReactNode }) {
@@ -152,6 +172,7 @@ export function McProgram({ mc, firmware }: { mc: MeshCoreApi; firmware?: ReactN
         {group === "radio" && <RadioGroup r={r} mc={mc} />}
         {group === "channels" && <McChannels r={r} mc={mc} />}
         {group === "security" && <Security r={r} mc={mc} />}
+        {group === "commands" && <Commands key={r.id} r={r} mc={mc} />}
         {group === "identity" && <>
           <h1>Name and place</h1>
           <div className="fields">
