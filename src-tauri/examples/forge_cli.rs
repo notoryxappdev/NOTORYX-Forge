@@ -11,6 +11,7 @@
 //!   cargo run --example forge_cli -- apply <port> <plan.json> [--yes]
 //!       Writes a plan made by the app's logic (for example a team kit), then reads back.
 //!   cargo run --example forge_cli -- mc-read <port>                  (MeshCore, read-only)
+//!   cargo run --example forge_cli -- mc-cmd <port> <command> [command…]    (MeshCore, sends each one as typed)
 //!   cargo run --example forge_cli -- mc-snap <port> <out.json>       (MeshCore, keys included, private file)
 //!   cargo run --example forge_cli -- mc-apply <port> <plan.json> [--yes]
 //!   cargo run --example forge_cli -- ble-scan [seconds]              (lists nearby radios; sends nothing)
@@ -269,6 +270,15 @@ fn main() -> anyhow::Result<()> {
             if st.kind == "companion" {
                 println!("  max channels {}, max tx {:?}, pin set {}", st.max_channels, st.max_tx, st.ble_pin.is_some_and(|p| p != 0));
             }
+        }
+        Some("mc-cmd") => {
+            let mut s = forge_lib::meshcore::McSession::new(target(&args[1]));
+            for cmd in &args[2..] {
+                let at = std::time::Instant::now();
+                let r = s.run_command(cmd, false, &log)?;
+                println!("> {cmd}\n{} in {} ms\n{}\n", r.status, at.elapsed().as_millis(), r.text);
+            }
+            s.close();
         }
         Some("mc-snap") => {
             let mut s = forge_lib::meshcore::McSession::new(target(&args[1]));
