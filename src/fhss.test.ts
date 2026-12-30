@@ -3,6 +3,7 @@ import {
   FHSS_DEFAULT, FHSS_US50, cycleSeconds, fhssText, frameAirtimeMs, hopKeyOk, maxBytesInSlot, maxOffsetKhz, newHopKey, parseFhss, parsePlan, planAdvisories,
   planProblem, planText, spacingHz, thousandths, trimThousandths,
 } from "./fhss";
+import vectors from "./fhss.vectors.json";
 
 describe("hopping plan text", () => {
   it("prints the way the firmware does", () => {
@@ -74,8 +75,9 @@ describe("hopping plan checks", () => {
     // SF7 / 125 kHz / CR 4/5, 255 bytes: 414.25 symbols of 1.024 ms.
     expect(frameAirtimeMs(FHSS_US50, 255)).toBeCloseTo(424.19, 2);
     expect(maxBytesInSlot(FHSS_US50)).toBe(239);
-    // The firmware's own long-frame test: 254 bytes at SF12 is 9806 ms.
-    expect(frameAirtimeMs({ ...FHSS_DEFAULT, sf: 12 }, 254)).toBeCloseTo(9806, 0);
+    // From SF9 up the preamble is 16 symbols, not 32: 283.25 symbols of 32.768 ms.
+    expect(frameAirtimeMs({ ...FHSS_DEFAULT, sf: 12 }, 254)).toBeCloseTo(9281.54, 2);
+    expect(maxBytesInSlot({ ...FHSS_DEFAULT, sf: 9 })).toBe(57);
     expect(maxBytesInSlot({ ...FHSS_DEFAULT, sf: 12 })).toBe(0);
   });
 
@@ -86,8 +88,56 @@ describe("hopping plan checks", () => {
     expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 250000 }).join()).not.toMatch(/at least/);
     expect(planAdvisories({ ...FHSS_US50, lowKhz: 860000, highKhz: 930000 }).join()).toMatch(/outside 902–928/);
     expect(planAdvisories({ ...FHSS_US50, count: 30, bwHz: 812500 }).join()).toMatch(/wider than 500 kHz/);
+    expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 500000 }).join()).toMatch(/wider than 500 kHz/);
+    expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 250000 }).join()).not.toMatch(/wider than 500 kHz/);
+    expect(planAdvisories({ ...FHSS_US50, highKhz: 903000, bwHz: 7800, sf: 5 }).join()).toMatch(/25 kHz apart/);
     expect(planAdvisories({ ...FHSS_US50, spacingSeed: 42 }).join()).toMatch(/spacing seed/);
     expect(planAdvisories({ ...FHSS_DEFAULT, sf: 12 }).join()).toMatch(/Every packet/);
+  });
+});
+
+// What the firmware's own code says. tools/build_hop_vectors.mjs makes the file.
+describe("matches the hopping firmware", () => {
+  const REFUSED: Record<string, RegExp> = {
+    "need 2-128 channels": /2 to 128/, "bad frequency range": /range must sit/, "channels do not fit": /don't fit|above zero/,
+    "SF must be 5-12": /spreading factor/, "CR must be 4-8": /coding rate/, "no room for a spacing seed": /no room/,
+  };
+  const OUTSIDE_RULES: Record<string, RegExp> = {
+    "FCC rules need 902-928 MHz": /outside 902–928/, "FCC rules need 50 channels below 250 kHz": /at least 50/, "FCC rules need 25 channels": /at least 25|wider than 500/,
+    "FCC rules allow 500 kHz at most": /wider than 500 kHz/, "FCC rules need channels 25 kHz apart": /25 kHz apart/, "too slow for the FCC 0.4 s limit, use a lower SF": /longer than 0.4 s/,
+  };
+
+  it.each(vectors.plans)("plan $input", (v) => {
+    const p = parsePlan(v.input);
+    if (v.problem) {
+      const why = p && planProblem(p);
+      if (v.problem !== "can't be read") expect(why).toMatch(REFUSED[v.problem]);
+      else expect(p === undefined || why !== undefined).toBe(true);
+      return;
+    }
+    expect(p && planProblem(p)).toBeUndefined();
+    expect(planText(p!)).toBe(v.text);
+    expect(spacingHz(p!)).toBe(v.widthHz);
+    expect(maxOffsetKhz(p!)).toBe(v.maxShiftKhz);
+    const notes = planAdvisories(p!).join(" ");
+    if (v.fcc) expect(notes).toMatch(OUTSIDE_RULES[v.fcc]);
+    else if (v.intendedNew) expect(notes).toMatch(/wider than 500 kHz/);
+    else expect(notes).not.toMatch(/outside|at least|wider|25 kHz apart|Every packet/);
+  });
+
+  it.each(vectors.airtime)("airtime of $text", (v) => {
+    const p = parsePlan(v.input)!;
+    // The firmware counts whole milliseconds and adds one.
+    for (const [bytes, ms] of Object.entries(v.ms)) expect(Math.floor(frameAirtimeMs(p, Number(bytes))) + 1, `${bytes} bytes`).toBe(ms);
+    expect(maxBytesInSlot(p)).toBe(v.largest);
+  });
+
+  it("puts the lowest channel where the firmware does", () => {
+    for (const v of vectors.hops) {
+      const p = parsePlan(v.input)!;
+      expect(v.hz[0], v.input).toBe(p.lowKhz * 1000 + Math.floor(((p.highKhz - p.lowKhz) * 1000) / (2 * p.count)));
+      expect([...v.slots].sort((a, b) => a - b), v.input).toEqual(v.hz);
+    }
   });
 });
 
