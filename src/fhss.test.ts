@@ -104,10 +104,12 @@ describe("matches the hopping firmware", () => {
   };
   const OUTSIDE_RULES: Record<string, RegExp> = {
     "FCC rules need 902-928 MHz": /outside 902–928/, "FCC rules need 50 channels below 250 kHz": /at least 50/, "FCC rules need 25 channels": /at least 25|wider than 500/,
-    "FCC rules allow 500 kHz at most": /wider than 500 kHz/, "FCC rules need channels 25 kHz apart": /25 kHz apart/, "too slow for the FCC 0.4 s limit, use a lower SF": /longer than 0.4 s/,
+    "FCC rules allow 500 kHz at most": /wider than 500 kHz/, "too wide for FCC rules, use 250 kHz or less": /wider than 500 kHz/,
+    "FCC rules need channels 25 kHz apart": /25 kHz apart/, "too slow for the FCC 0.4 s limit, use a lower SF": /longer than 0.4 s/,
   };
 
-  it.each(vectors.plans)("plan $input", (v) => {
+  type Row = { input: string; problem: string | null; text?: string; widthHz?: number; maxShiftKhz?: number; fcc?: string | null; intendedNew?: string };
+  it.each(vectors.plans as Row[])("plan $input", (v) => {
     const p = parsePlan(v.input);
     if (v.problem) {
       const why = p && planProblem(p);
