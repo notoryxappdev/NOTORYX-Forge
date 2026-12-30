@@ -309,8 +309,8 @@ function FhssGroup({ r, mc }: { r: McRadio; mc: MeshCoreApi }) {
           <div className="f"><label htmlFor="mc-fhss-spacing">Spacing seed</label><input id="mc-fhss-spacing" type="number" min={0} step={1} value={hop.plan.spacingSeed} onChange={(e) => int("spacingSeed", e.target.value)} /><span className="h">0 spaces the channels evenly.</span></div>
           <div className="f" style={{ gridColumn: "1 / -1" }}>
             {problem ? <div className="check bad"><i>!</i>{problem}</div> : <>
-              <span className="h">Channels {trimThousandths(spacingHz(hop.plan))} kHz apart, {cycleSeconds(hop.plan)} s to visit them all. Largest packet that fits one 400 ms slot: {maxBytesInSlot(hop.plan)} bytes.</span>
-              {notes.length > 0 && <span className="h">Checked against the US 902–928 MHz hopping rules. The radio doesn't enforce these, and this is not a compliance check.</span>}
+              <span className="h">Channels {trimThousandths(spacingHz(hop.plan))} kHz apart, {cycleSeconds(hop.plan)} s to visit them all. Largest packet that takes under 0.4 s to send: {maxBytesInSlot(hop.plan)} bytes.</span>
+              {notes.length > 0 && <span className="h">Checked against the US 902–928 MHz hopping rules. The radio doesn't enforce these unless its FCC switch (fhss.rules) is on, and this is not a compliance check.</span>}
               {notes.map((n) => <div key={n} className="check bad"><i>!</i>{n}</div>)}
             </>}
           </div>

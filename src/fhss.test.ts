@@ -90,6 +90,12 @@ describe("hopping plan checks", () => {
     expect(planAdvisories({ ...FHSS_US50, count: 30, bwHz: 812500 }).join()).toMatch(/wider than 500 kHz/);
     expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 500000 }).join()).toMatch(/wider than 500 kHz/);
     expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 250000 }).join()).not.toMatch(/wider than 500 kHz/);
+    // The radio takes 499.99 as 500 kHz.
+    expect(planAdvisories({ ...FHSS_US50, count: 25, bwHz: 499990 }).join()).toMatch(/wider than 500 kHz/);
+    // Evenly spaced, but 260 kHz apart when the signal is about 305 kHz wide.
+    expect(planAdvisories({ ...FHSS_US50, count: 100, bwHz: 250000 }).join()).toMatch(/real width/);
+    expect(planAdvisories({ ...FHSS_US50, count: 85, bwHz: 250000 }).join()).not.toMatch(/real width/);
+    expect(planAdvisories({ ...FHSS_US50, count: 128 }).join()).not.toMatch(/real width/);
     expect(planAdvisories({ ...FHSS_US50, highKhz: 903000, bwHz: 7800, sf: 5 }).join()).toMatch(/25 kHz apart/);
     expect(planAdvisories({ ...FHSS_US50, spacingSeed: 42 }).join()).toMatch(/spacing seed/);
     expect(planAdvisories({ ...FHSS_DEFAULT, sf: 12 }).join()).toMatch(/Every packet/);

@@ -118,7 +118,7 @@ export function frameAirtimeMs(p: FhssPlan, bytes: number): number {
   return Math.floor((preambleSymbols(p.sf) + (short ? 6.25 : 4.25) + payload) * symbolUs) / 1000;
 }
 
-/** The longest frame that finishes within one 400 ms slot: 255 when every frame fits, 0 when none does. */
+/** The longest frame that takes under 400 ms on air: 255 when every frame fits, 0 when none does. */
 export function maxBytesInSlot(p: FhssPlan): number {
   for (let b = MAX_FRAME; b > 0; b--) if (frameAirtimeMs(p, b) < SLOT_MS) return b;
   return 0;
@@ -129,6 +129,9 @@ export const minimumUsChannels = (p: FhssPlan) => (p.bwHz < 250000 ? 50 : 25);
 
 /** Least distance between two neighbouring channels that any spacing seed could give, in Hz. */
 const minSpacingHz = (p: FhssPlan) => spacingHz(p) - (p.spacingSeed ? 2000 * maxOffsetKhz(p) : 0);
+
+/** About how wide the signal is at 20 dB down, in Hz: the width the US rule goes by. An estimate for SF7; SF5 and SF6 are wider. */
+const realWidthHz = (p: FhssPlan) => p.bwHz * 1.22;
 
 /** The first reason the firmware would refuse the plan. Mirrors the firmware's own parser. */
 export function planProblem(p: FhssPlan): string | undefined {
@@ -146,15 +149,15 @@ export function planProblem(p: FhssPlan): string | undefined {
 
 /**
  * Ways the plan falls outside the US 902-928 MHz hopping rules (FCC 15.247).
- * Advisory only: Forge can't judge compliance, and the radio doesn't enforce these.
+ * Advisory only: Forge can't judge compliance, and the radio only checks these with `fhss.rules` set to fcc.
  */
 export function planAdvisories(p: FhssPlan): string[] {
   const out: string[] = [];
   if (p.lowKhz < 902000 || p.highKhz > 928000) out.push("Part of this range is outside 902–928 MHz.");
-  // The limit is on the width at 20 dB down, where a 500 kHz LoRa signal is wider than 500 kHz.
-  if (p.bwHz >= 500000) out.push("At 500 kHz or more, the signal is really wider than 500 kHz, which isn't allowed.");
+  if (realWidthHz(p) > 500000) out.push("At this bandwidth the signal is really wider than 500 kHz, which isn't allowed.");
   else if (p.count < minimumUsChannels(p)) out.push(`The US rule asks for at least ${minimumUsChannels(p)} hopping channels at this bandwidth.`);
   if (minSpacingHz(p) < 25000) out.push("Hopping channels must be at least 25 kHz apart.");
+  else if (p.spacingSeed === 0 && spacingHz(p) < realWidthHz(p)) out.push("These channels are closer together than the signal's real width.");
   const fit = maxBytesInSlot(p);
   if (fit === 0) out.push("Every packet stays on one channel longer than 0.4 s.");
   else if (fit < MAX_FRAME) out.push(`Packets over ${fit} bytes stay on one channel longer than 0.4 s.`);
