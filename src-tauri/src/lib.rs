@@ -420,6 +420,22 @@ async fn mc_write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: mes
     .await
 }
 
+/// Run a command the user typed: any command the radio's firmware knows, custom ones included.
+#[tauri::command]
+async fn mc_command(app: AppHandle, forge: State<'_, Forge>, id: String, command: String, network_ok: bool) -> R<meshcore::McReply> {
+    let s = mc_session(&forge, &id)?;
+    let log = logger(&app, &id);
+    let remote = mc_remote_of(&id).map(|(_, k)| k.to_string());
+    blocking(move || {
+        let mut s = s.lock().unwrap();
+        match &remote {
+            Some(k) => s.remote_command(k, &command, &log),
+            None => s.run_command(&command, network_ok, &log),
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 fn mc_disconnect(forge: State<'_, Forge>, id: String) {
     if mc_remote_of(&id).is_some() {
@@ -763,6 +779,7 @@ pub fn run() {
             mc_changes,
             mc_write,
             mc_set_hop_key,
+            mc_command,
             mc_disconnect,
             mc_snapshot_load,
             kit_save,

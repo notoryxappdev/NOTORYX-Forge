@@ -52,11 +52,13 @@ const RESP_CONTACT: u8 = 3;
 const RESP_END_OF_CONTACTS: u8 = 4;
 const RESP_SENT: u8 = 6;
 const RESP_CONTACT_MSG: u8 = 7;
+const RESP_CHANNEL_MSG: u8 = 8;
 const RESP_NO_MORE_MESSAGES: u8 = 10;
 const RESP_PRIVATE_KEY: u8 = 14;
 /// The firmware was built without that command.
 const RESP_DISABLED: u8 = 15;
 const RESP_CONTACT_MSG_V3: u8 = 16;
+const RESP_CHANNEL_MSG_V3: u8 = 17;
 const PUSH_MSG_WAITING: u8 = 0x83;
 const PUSH_LOGIN_SUCCESS: u8 = 0x85;
 const PUSH_LOGIN_FAIL: u8 = 0x86;
@@ -67,6 +69,11 @@ const ADV_TYPE_REPEATER: u8 = 2;
 const ADV_TYPE_ROOM: u8 = 3;
 /// How long one command may take to go out over the mesh and come back.
 const MESH_WAIT: Duration = Duration::from_secs(20);
+/// For a command the user typed: how long to wait for an answer to start, how
+/// long a silence ends it, and the most it may take in all.
+const COMMAND_WAIT: Duration = Duration::from_secs(5);
+const COMMAND_QUIET: Duration = Duration::from_millis(500);
+const COMMAND_MOST: Duration = Duration::from_secs(20);
 
 /// The protocol version Forge speaks to companion firmware.
 pub(crate) const APP_PROTOCOL: u8 = 3;
@@ -210,6 +217,45 @@ pub struct McWriteResult {
     pub restarted: bool,
 }
 
+/// What came back from a command the user typed.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct McReply {
+    /// "reply"; "silent" (nothing came back, which some commands do); "refused"
+    /// (a companion's firmware said no); or "disconnected" (as after a restart).
+    pub status: &'static str,
+    pub text: String,
+}
+
+/// The longest command every link carries: the firmware's own line buffer is
+/// 160 bytes, and a companion frame has room for 159 after the mesh header.
+pub const MAX_COMMAND: usize = 159;
+
+/// A command shortened to what may be shown in the log or an error: the word
+/// it starts with, and for `get`/`set` the setting's name. Never a value, which
+/// could be a password or a key.
+fn shown(cmd: &str) -> String {
+    let mut w = cmd.split_whitespace();
+    let first = w.next().unwrap_or_default();
+    let name = if matches!(first.to_ascii_lowercase().as_str(), "get" | "set") { w.next() } else { None };
+    let more = if w.next().is_some() { " …" } else { "" };
+    name.map_or_else(|| format!("{first}{more}"), |n| format!("{first} {n}{more}"))
+}
+
+/// Radio output made safe to show: no colour codes or control characters, and
+/// no blank lines at either end.
+fn clean_output(lines: &[String]) -> String {
+    let clean: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            let l = crate::link::strip_ansi(l.strip_prefix("  -> ").unwrap_or(l));
+            l.chars().filter(|c| *c == '\t' || !c.is_control()).collect::<String>().trim_end().to_string()
+        })
+        .collect();
+    let from = clean.iter().position(|l| !l.is_empty()).unwrap_or(clean.len());
+    let to = clean.iter().rposition(|l| !l.is_empty()).map_or(from, |i| i + 1);
+    clean[from..to].join("\n")
+}
+
 type Log<'a> = &'a (dyn Fn(&str, &str) + Sync);
 
 pub struct McSession {
@@ -243,6 +289,31 @@ fn unb64(s: &str) -> Result<Vec<u8>> {
 fn cstr(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).trim().to_string()
+}
+
+/// A typed command as it will be sent, or why it can't be.
+fn check_command(cmd: &str) -> Result<&str> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        bail!("Type a command first");
+    }
+    if cmd.chars().any(char::is_control) {
+        bail!("Send one command at a time, with no line breaks");
+    }
+    if cmd.len() > MAX_COMMAND {
+        bail!("That command is {} bytes long. The radio takes up to {MAX_COMMAND}", cmd.len());
+    }
+    Ok(cmd)
+}
+
+fn mentions_private_key(cmd: &str) -> bool {
+    cmd.to_ascii_lowercase().contains("prv.key")
+}
+
+fn reply_of(text: &str) -> McReply {
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let text = clean_output(&lines);
+    McReply { status: if text.is_empty() { "silent" } else { "reply" }, text }
 }
 
 /// The value part of a CLI reply ("> 915.0" -> "915.0"), or None for errors.
@@ -446,11 +517,13 @@ impl McSession {
             return self.mesh_cli(to, cmd);
         }
         if self.companion == Some(true) {
+            // A reply that came too late for an earlier command isn't this one's.
+            self.frames.retain(|f| f[0] != RESP_CLI_REPLY);
             let mut p = vec![CMD_RUN_CLI_COMMAND];
             p.extend_from_slice(cmd.as_bytes());
             let f = self.request(&p, &[RESP_CLI_REPLY, RESP_ERR], Duration::from_secs(4))?;
             if f[0] == RESP_ERR {
-                bail!("The radio refused \"{}\"", cmd.split(' ').take(2).collect::<Vec<_>>().join(" "));
+                bail!("The radio refused \"{}\"", shown(cmd));
             }
             return Ok(String::from_utf8_lossy(&f[1..]).to_string());
         }
@@ -465,10 +538,130 @@ impl McSession {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                bail!("The radio didn't answer \"{}\"", cmd.split(' ').take(2).collect::<Vec<_>>().join(" "));
+                bail!("The radio didn't answer \"{}\"", shown(cmd));
             }
             self.pump(left.min(Duration::from_millis(200)))?;
         }
+    }
+
+    /// Run a command the user typed, whatever it is, on the radio on the cable.
+    /// Custom firmware may answer in several lines or not at all, so everything
+    /// it prints comes back. Neither the command's values nor the reply are logged.
+    pub fn run_command(&mut self, cmd: &str, network_ok: bool, log: Log) -> Result<McReply> {
+        let cmd = check_command(cmd)?;
+        if mentions_private_key(cmd) {
+            self.key_may_cross(network_ok)?;
+        }
+        self.detect(log)?;
+        log("command", &format!("Sent \"{}\"", shown(cmd)));
+        let r = if self.companion == Some(true) { self.companion_command(cmd) } else { self.line_command(cmd) };
+        match r {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                // Let go of the port, so the next read finds the radio again.
+                self.close();
+                self.companion = None;
+                log("link", &format!("{e:#}"));
+                Ok(McReply { status: "disconnected", text: String::new() })
+            }
+        }
+    }
+
+    fn companion_command(&mut self, cmd: &str) -> Result<McReply> {
+        // Take in anything already on its way, then drop replies that came too late.
+        self.pump(Duration::from_millis(20))?;
+        self.frames.retain(|f| f[0] != RESP_CLI_REPLY && f[0] != RESP_ERR);
+        let mut p = vec![CMD_RUN_CLI_COMMAND];
+        p.extend_from_slice(cmd.as_bytes());
+        self.send_frame(&p)?;
+        let until = Instant::now() + COMMAND_WAIT;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let Some(f) = self.next_frame(left)? else { return Ok(McReply { status: "silent", text: String::new() }) };
+            match f[0] {
+                RESP_CLI_REPLY => {
+                    let text = String::from_utf8_lossy(&f[1..]).trim_end_matches('\0').to_string();
+                    return Ok(reply_of(&text));
+                }
+                RESP_ERR => return Ok(McReply { status: "refused", text: String::new() }),
+                _ => {}
+            }
+        }
+    }
+
+    /// Send a line and collect what the radio prints until it goes quiet.
+    fn line_command(&mut self, cmd: &str) -> Result<McReply> {
+        self.pump(Duration::from_millis(20))?;
+        self.lines.clear();
+        self.text.clear();
+        self.send_line(cmd)?;
+        let started = Instant::now();
+        let (mut out, mut size) = (Vec::<String>::new(), 0);
+        let (mut echoed, mut last, mut partial) = (false, Instant::now(), 0);
+        loop {
+            self.pump(Duration::from_millis(50))?;
+            while let Some(l) = self.lines.pop_front() {
+                last = Instant::now();
+                // The radio echoes what it's sent; that isn't part of its answer.
+                if !echoed && l.trim() == cmd {
+                    echoed = true;
+                    continue;
+                }
+                size += l.len();
+                out.push(l);
+            }
+            if self.text.len() != partial {
+                partial = self.text.len();
+                last = Instant::now();
+            }
+            let tail = String::from_utf8_lossy(&self.text).to_string();
+            let echoing = !echoed && cmd.starts_with(tail.trim_end_matches('\r'));
+            let answered = out.iter().any(|l| !l.trim().is_empty()) || !(tail.trim().is_empty() || echoing);
+            let quiet = last.elapsed() >= COMMAND_QUIET;
+            let waited = started.elapsed();
+            if (answered && quiet) || (!answered && waited >= COMMAND_WAIT) || waited >= COMMAND_MOST || size > 32_000 {
+                if !echoing {
+                    out.push(tail);
+                }
+                self.text.clear();
+                return Ok(reply_of(&clean_output(&out)));
+            }
+        }
+    }
+
+    /// Run a command the user typed on a radio reached over the mesh. It goes
+    /// out once: sending it again could run it twice.
+    pub fn remote_command(&mut self, public_key: &str, cmd: &str, log: Log) -> Result<McReply> {
+        let cmd = check_command(cmd)?;
+        if !self.remotes.contains_key(&public_key.to_ascii_lowercase()) {
+            bail!("Read that radio over the mesh first");
+        }
+        log("command", &format!("Sent \"{}\" over the mesh", shown(cmd)));
+        let r = self.over_mesh(public_key, |s| {
+            s.take_waiting_messages()?;
+            s.mesh_ask(s.mesh_to.unwrap_or_default(), cmd, 0)
+        });
+        self.log_other_messages(log);
+        Ok(r?.map_or(McReply { status: "silent", text: String::new() }, |t| reply_of(&t)))
+    }
+
+    /// Empty the companion's message queue, so a late reply to an earlier
+    /// command isn't taken for the next one's.
+    fn take_waiting_messages(&mut self) -> Result<()> {
+        for _ in 0..64 {
+            self.send_frame(&[CMD_SYNC_NEXT_MESSAGE])?;
+            let f = loop {
+                match self.next_frame(Duration::from_secs(3))? {
+                    Some(f) if f[0] >= 0x80 => continue, // a push, not the answer
+                    f => break f,
+                }
+            };
+            let Some(f) = f.filter(|f| f[0] != RESP_NO_MORE_MESSAGES) else { break };
+            if parse_message(&f).is_none_or(|(_, kind, _)| kind != TXT_TYPE_CLI_DATA) {
+                self.keep_message(&f);
+            }
+        }
+        Ok(())
     }
 
     /// Find out which firmware is on the port. Companion first (it ignores
@@ -794,42 +987,53 @@ impl McSession {
         }
     }
 
-    /// Send one command over the mesh and wait for its reply.
+    /// Send one of Forge's own commands over the mesh and wait for its reply, trying twice.
     fn mesh_cli(&mut self, to: [u8; 6], cmd: &str) -> Result<String> {
         for attempt in 0..2u8 {
-            let mut p = vec![CMD_SEND_TXT_MSG, TXT_TYPE_CLI_DATA, attempt, 0, 0, 0, 0];
-            p.extend_from_slice(&to);
-            p.extend_from_slice(cmd.as_bytes());
-            // `request` skips pushes, so the reply is also fetched by asking every few seconds.
-            let f = self.request(&p, &[RESP_SENT, RESP_ERR], Duration::from_secs(4))?;
-            if f[0] == RESP_ERR {
-                bail!("Your radio couldn't send to that repeater");
-            }
-            let until = Instant::now() + MESH_WAIT;
-            let mut next_sync = Instant::now() + Duration::from_millis(800);
-            while Instant::now() < until {
-                if Instant::now() >= next_sync {
-                    self.send_frame(&[CMD_SYNC_NEXT_MESSAGE])?;
-                    next_sync = Instant::now() + Duration::from_secs(2);
-                }
-                let Some(f) = self.next_frame(Duration::from_millis(300))? else { continue };
-                match f[0] {
-                    PUSH_MSG_WAITING => next_sync = Instant::now(),
-                    RESP_CONTACT_MSG | RESP_CONTACT_MSG_V3 => {
-                        next_sync = Instant::now(); // there may be more
-                        if let Some((from, kind, text)) = parse_message(&f) {
-                            if from == to && kind == TXT_TYPE_CLI_DATA {
-                                return Ok(text);
-                            }
-                            self.other_messages.push(format!("Message from {}: {text}", hex::encode(from)));
-                        }
-                    }
-                    RESP_NO_MORE_MESSAGES => {}
-                    _ => {}
-                }
+            if let Some(r) = self.mesh_ask(to, cmd, attempt)? {
+                return Ok(r);
             }
         }
-        bail!("No answer over the mesh to \"{}\"", cmd.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        bail!("No answer over the mesh to \"{}\"", shown(cmd))
+    }
+
+    /// Send a command over the mesh once. None when no answer came in time.
+    fn mesh_ask(&mut self, to: [u8; 6], cmd: &str, attempt: u8) -> Result<Option<String>> {
+        let mut p = vec![CMD_SEND_TXT_MSG, TXT_TYPE_CLI_DATA, attempt, 0, 0, 0, 0];
+        p.extend_from_slice(&to);
+        p.extend_from_slice(cmd.as_bytes());
+        // `request` skips pushes, so the reply is also fetched by asking every few seconds.
+        let f = self.request(&p, &[RESP_SENT, RESP_ERR], Duration::from_secs(4))?;
+        if f[0] == RESP_ERR {
+            bail!("Your radio couldn't send to that repeater");
+        }
+        let until = Instant::now() + MESH_WAIT;
+        let mut next_sync = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < until {
+            if Instant::now() >= next_sync {
+                self.send_frame(&[CMD_SYNC_NEXT_MESSAGE])?;
+                next_sync = Instant::now() + Duration::from_secs(2);
+            }
+            let Some(f) = self.next_frame(Duration::from_millis(300))? else { continue };
+            match f[0] {
+                PUSH_MSG_WAITING => next_sync = Instant::now(),
+                RESP_CONTACT_MSG | RESP_CONTACT_MSG_V3 => {
+                    next_sync = Instant::now(); // there may be more
+                    if let Some((from, kind, text)) = parse_message(&f) {
+                        if from == to && kind == TXT_TYPE_CLI_DATA {
+                            return Ok(Some(text));
+                        }
+                    }
+                    self.keep_message(&f);
+                }
+                RESP_CHANNEL_MSG | RESP_CHANNEL_MSG_V3 => {
+                    next_sync = Instant::now();
+                    self.keep_message(&f);
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// Run `f` with command-line commands going over the mesh to `public_key`.
@@ -840,6 +1044,15 @@ impl McSession {
         let r = f(self);
         self.mesh_to = None;
         r
+    }
+
+    /// Fetching a message takes it off the radio, so keep it for the activity log.
+    fn keep_message(&mut self, f: &[u8]) {
+        if let Some((from, _, text)) = parse_message(f) {
+            self.other_messages.push(format!("Message from {}: {text}", hex::encode(from)));
+        } else if let Some((channel, text)) = parse_channel_message(f) {
+            self.other_messages.push(format!("Message on channel {channel}: {text}"));
+        }
     }
 
     /// Put messages that arrived during a mesh session in the activity log.
@@ -1111,6 +1324,19 @@ pub fn parse_message(f: &[u8]) -> Option<([u8; 6], u8, String)> {
     Some((from, kind, String::from_utf8_lossy(&f[at + 12..]).trim_end_matches('\0').to_string()))
 }
 
+/// Channel number and text of a received channel message.
+pub fn parse_channel_message(f: &[u8]) -> Option<(u8, String)> {
+    let at = match f.first()? {
+        &RESP_CHANNEL_MSG_V3 => 4,
+        &RESP_CHANNEL_MSG => 1,
+        _ => return None,
+    };
+    if f.len() < at + 7 {
+        return None;
+    }
+    Some((f[at], String::from_utf8_lossy(&f[at + 7..]).trim_end_matches('\0').to_string()))
+}
+
 /// Over the mesh, refuse changes that would cut the radio off from the mesh.
 pub fn check_mesh_plan(before: &McState, plan: &McPlan) -> Result<()> {
     for k in ["radio", "path.hash.mode", "fhss"] {
@@ -1379,6 +1605,23 @@ mod tests {
                         "Unknown command".into()
                     };
                     let _ = c.write_all(b"\n");
+                    // Commands a custom firmware might add.
+                    if cmd == "sparkle list" {
+                        let _ = c.write_all(b"\x1b[32mpattern 1: rainbow\x1b[0m\r\n");
+                        std::thread::sleep(Duration::from_millis(200));
+                        let _ = c.write_all(b"pattern 2: glitter\r\n  -> 2 patterns\r\n");
+                        continue;
+                    }
+                    if cmd == "sparkle quietly" {
+                        continue;
+                    }
+                    if cmd == "sparkle prompt" {
+                        let _ = c.write_all(b"ready>");
+                        continue;
+                    }
+                    if cmd == "reboot" {
+                        return;
+                    }
                     if !reply.is_empty() {
                         let _ = c.write_all(format!("  -> {reply}\r\n").as_bytes());
                     }
@@ -1501,6 +1744,68 @@ mod tests {
     }
 
     #[test]
+    fn runs_any_command_and_shows_everything_it_prints() {
+        let (addr, _) = fake_repeater();
+        let mut s = McSession::new(Target::Tcp { host: "127.0.0.1".into(), port: Some(addr.port()) });
+        let logged = std::sync::Mutex::new(String::new());
+        let log = |_: &str, m: &str| logged.lock().unwrap().push_str(&format!("{m}\n"));
+        s.read(&log).unwrap();
+        let reply = |t: &str| McReply { status: "reply", text: t.into() };
+        // Several lines, colour codes, and a pause in the middle.
+        assert_eq!(s.run_command(" sparkle list ", false, &log).unwrap(), reply("pattern 1: rainbow\npattern 2: glitter\n2 patterns"));
+        assert_eq!(s.run_command("sparkle prompt", false, &log).unwrap(), reply("ready>"));
+        assert_eq!(s.run_command("sparkle quietly", false, &log).unwrap(), McReply { status: "silent", text: String::new() });
+        assert_eq!(s.run_command("nonsense", false, &log).unwrap(), reply("Unknown command"));
+        // Forge's own reads still line up afterwards.
+        assert_eq!(s.read(&log).unwrap().settings["name"], "Ridge Rptr");
+
+        // Values stay out of the log.
+        s.run_command("password hunter22", false, &log).unwrap();
+        s.run_command("set guest.password letmein", false, &log).unwrap();
+        s.run_command("sparkle.key abc123", false, &log).unwrap();
+        let l = logged.lock().unwrap().clone();
+        assert!(l.contains("Sent \"password …\"") && l.contains("Sent \"set guest.password …\""), "{l}");
+        for secret in ["hunter22", "letmein", "abc123"] {
+            assert!(!l.contains(secret), "{secret} was logged");
+        }
+
+        for bad in ["", "  ", "a\rset prv.key 00", &"x".repeat(MAX_COMMAND + 1)] {
+            assert!(s.run_command(bad, false, &log).is_err(), "{bad:?}");
+        }
+        assert!(s.run_command("get prv.key", false, &log).unwrap_err().to_string().contains("unencrypted"));
+        // A restart drops the link, and that isn't an error.
+        assert_eq!(s.run_command("reboot", false, &log).unwrap().status, "disconnected");
+    }
+
+    #[test]
+    fn runs_commands_on_a_companion_and_once_over_the_mesh() {
+        let (addr, prefs, rkey) = fake_companion_with_repeater();
+        let mut s = McSession::new(Target::Tcp { host: "127.0.0.1".into(), port: Some(addr.port()) });
+        let log = |_: &str, _: &str| {};
+        s.read(&log).unwrap();
+        assert_eq!(s.run_command("sparkle on", false, &log).unwrap(), McReply { status: "reply", text: "sparkling\nat 50%".into() });
+        assert_eq!(s.run_command("sparkle off", false, &log).unwrap().status, "refused");
+
+        let pk = hex::encode(rkey);
+        assert!(s.remote_command(&pk, "sparkle count", &log).unwrap_err().to_string().contains("Read that radio"));
+        s.login(&pk, "adminpw", &log).unwrap();
+        s.remote_read(&pk, &log).unwrap();
+        // A late reply to something else is waiting; it isn't taken for this command's.
+        s.send_frame(&[&[CMD_SEND_TXT_MSG, TXT_TYPE_CLI_DATA, 0, 0, 0, 0, 0][..], &rkey[..6], b"get name"].concat()).unwrap();
+        assert_eq!(s.remote_command(&pk, "sparkle count", &log).unwrap().text, "ran 1");
+        assert_eq!(prefs.lock().unwrap()["runs"], "1", "sent once");
+    }
+
+    #[test]
+    fn reads_channel_messages_so_they_can_be_logged() {
+        let mut f = vec![RESP_CHANNEL_MSG_V3, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0];
+        f.extend_from_slice(b"Someone: hi");
+        assert_eq!(parse_channel_message(&f), Some((2, "Someone: hi".into())));
+        assert_eq!(parse_channel_message(&f[..8]), None);
+        assert_eq!(parse_channel_message(&[RESP_CONTACT_MSG_V3; 20]), None);
+    }
+
+    #[test]
     fn reads_and_writes_a_command_line_repeater() {
         let (addr, prefs) = fake_repeater();
         let mut s = McSession::new(Target::Tcp { host: "127.0.0.1".into(), port: Some(addr.port()) });
@@ -1586,6 +1891,11 @@ mod tests {
                             r.extend_from_slice(&[0u8; 30]);
                             send(&mut c, &r);
                         }
+                        CMD_RUN_CLI_COMMAND if &f[1..] == b"sparkle on" => {
+                            let mut r = vec![RESP_CLI_REPLY];
+                            r.extend_from_slice(b"sparkling\nat 50%");
+                            send(&mut c, &r);
+                        }
                         CMD_RUN_CLI_COMMAND => send(&mut c, &[RESP_ERR, 1]),
                         CMD_GET_CONTACTS => {
                             send(&mut c, &[RESP_CONTACTS_START, 2, 0, 0, 0]);
@@ -1631,6 +1941,10 @@ mod tests {
                                     let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
                                     prefs.insert(k.into(), v.into());
                                     "OK".into()
+                                } else if cmd == "sparkle count" {
+                                    let n = prefs.get("runs").map_or(0, |v| v.parse::<u32>().unwrap()) + 1;
+                                    prefs.insert("runs".into(), n.to_string());
+                                    format!("ran {n}")
                                 } else {
                                     "Unknown command".into()
                                 };

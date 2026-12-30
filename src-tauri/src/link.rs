@@ -195,7 +195,7 @@ fn has_meshcore_frame(b: &[u8]) -> bool {
 }
 
 /// Remove terminal colour codes from the radio's debug text.
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
