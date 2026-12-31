@@ -28,7 +28,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.19.0-fhss3.4"
+VERSION = "1.19.0-fhss3.5"
 EDITION = "notoryx-fhss"
 ROLES = {"ble": ("companion", "companion_radio_ble"), "usb": ("companion", "companion_radio_usb"), "repeater": ("repeater", "repeater")}
 # The USB build that starts on the hopping page. Its variant ends like the USB one's, so Forge
