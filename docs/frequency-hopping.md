@@ -68,16 +68,25 @@ Forge could check it. Do it over USB, Bluetooth or the network.
 
 Forge refuses plans the firmware would refuse (channel count, range, seeds).
 It also flags plans that fall outside the US 902–928 MHz hopping rules
-(47 CFR 15.247): range, channel count, bandwidth, spacing seed, and packets
-too long for one 0.4 s slot. Those flags are advice. Forge still writes the
-plan.
+(47 CFR 15.247): range, channel count, bandwidth, channel spacing, spacing
+seed, and packets that take 0.4 s or longer to send. Those flags are advice. Forge
+still writes the plan.
+
+The rule measures a signal 20 dB below its peak, where LoRa is wider than its
+bandwidth setting. Forge takes it as 1.22 times the setting, an estimate for
+SF7, not a measurement. So it flags 500 kHz, which is over the 500 kHz limit,
+and channels closer together than the signal is wide.
+
+Packet times include the preamble the firmware sends: 32 symbols up to SF8 and
+16 from SF9. `src/fhss.vectors.json` holds the firmware's own answers for a set
+of plans, and the tests compare Forge with them. After a firmware change,
+`tools/build_hop_vectors.mjs` makes the file again.
 
 Forge is not a compliance check. Whether a radio is legal to operate depends
 on its firmware and hardware:
 
-- The firmware has to keep every transmission inside one slot and refuse
-  plans outside the rules. A switch for that has been written but is not
-  in any firmware yet: `set fhss.rules fcc` turns it on, `set fhss.rules off` turns it off
-  for bench tests and baselines.
+- The firmware has to keep to the time limit on each channel and refuse plans
+  outside the rules. NOTORYX FHSS has a switch for that, off by default:
+  `set fhss.rules fcc` turns it on, `set fhss.rules off` turns it off.
 - Bandwidth, power and emissions are measured in a test lab.
 - Certification belongs to the hardware maker.

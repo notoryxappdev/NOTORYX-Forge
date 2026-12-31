@@ -44,7 +44,7 @@ const MAX_SEED = 0xffffffff;
 
 /** "902.5" -> 902500: up to three decimals, times 1000. NaN when it isn't a number. */
 export function thousandths(s: string): number {
-  const m = /^(\d{1,7})(?:\.(\d{1,3}))?$/.exec(s.trim());
+  const m = /^(\d{1,10})(?:\.(\d{1,3}))?$/.exec(s.trim());
   return m ? Number(m[1]) * 1000 + Number((m[2] ?? "").padEnd(3, "0")) : NaN;
 }
 const milli = (v: number) => `${Math.floor(v / 1000)}.${String(v % 1000).padStart(3, "0")}`;
@@ -105,22 +105,33 @@ export function maxOffsetKhz(p: FhssPlan): number {
   return width > p.bwHz + 1000 ? Math.floor((width - p.bwHz - 1000) / 2000) : 0;
 }
 
-/** Time on air of a frame with the plan's settings and the 32-symbol hopping preamble, in ms. */
+/** Preamble the firmware sends, in symbols. */
+const preambleSymbols = (sf: number) => (sf <= 8 ? 32 : 16);
+
+/** Time on air of a frame with the plan's settings, in ms, worked out the way the firmware does it. SF5 and SF6 have a longer sync. */
 export function frameAirtimeMs(p: FhssPlan, bytes: number): number {
-  const symbolMs = (2 ** p.sf * 1000) / p.bwHz;
-  const lowRate = symbolMs >= 16 ? 1 : 0;
-  const payload = 8 + Math.max(Math.ceil((8 * bytes - 4 * p.sf + 28 + 16) / (4 * (p.sf - 2 * lowRate))) * p.cr, 0);
-  return (32 + 4.25 + payload) * symbolMs;
+  const symbolUs = Math.floor((2 ** p.sf * 1e6) / p.bwHz);
+  const lowRate = 2 ** p.sf * 1000 >= 16 * p.bwHz ? 1 : 0;
+  const short = p.sf <= 6;
+  const bits = Math.max(8 * bytes + 16 + 20 - 4 * p.sf + (short ? 0 : 8), 0);
+  const payload = 8 + Math.ceil(bits / (4 * (p.sf - 2 * lowRate))) * p.cr;
+  return Math.floor((preambleSymbols(p.sf) + (short ? 6.25 : 4.25) + payload) * symbolUs) / 1000;
 }
 
-/** The longest frame that finishes within one 400 ms slot: 255 when every frame fits, 0 when none does. */
+/** The longest frame that takes under 400 ms on air: 255 when every frame fits, 0 when none does. */
 export function maxBytesInSlot(p: FhssPlan): number {
-  for (let b = MAX_FRAME; b > 0; b--) if (frameAirtimeMs(p, b) <= SLOT_MS) return b;
+  for (let b = MAX_FRAME; b > 0; b--) if (frameAirtimeMs(p, b) < SLOT_MS) return b;
   return 0;
 }
 
 /** Hopping channels the US rule asks for at this bandwidth: 50 below 250 kHz, 25 from 250 kHz up. */
 export const minimumUsChannels = (p: FhssPlan) => (p.bwHz < 250000 ? 50 : 25);
+
+/** Least distance between two neighbouring channels that any spacing seed could give, in Hz. */
+const minSpacingHz = (p: FhssPlan) => spacingHz(p) - (p.spacingSeed ? 2000 * maxOffsetKhz(p) : 0);
+
+/** About how wide the signal is at 20 dB down, in Hz: the width the US rule goes by. An estimate for SF7; SF5 and SF6 are wider. */
+const realWidthHz = (p: FhssPlan) => p.bwHz * 1.22;
 
 /** The first reason the firmware would refuse the plan. Mirrors the firmware's own parser. */
 export function planProblem(p: FhssPlan): string | undefined {
@@ -138,13 +149,15 @@ export function planProblem(p: FhssPlan): string | undefined {
 
 /**
  * Ways the plan falls outside the US 902-928 MHz hopping rules (FCC 15.247).
- * Advisory only: Forge can't judge compliance, and the radio doesn't enforce these.
+ * Advisory only: Forge can't judge compliance, and the radio only checks these with `fhss.rules` set to fcc.
  */
 export function planAdvisories(p: FhssPlan): string[] {
   const out: string[] = [];
   if (p.lowKhz < 902000 || p.highKhz > 928000) out.push("Part of this range is outside 902–928 MHz.");
-  if (p.bwHz > 500000) out.push("Hopping channels wider than 500 kHz aren't allowed.");
+  if (realWidthHz(p) > 500000) out.push("At this bandwidth the signal is really wider than 500 kHz, which isn't allowed.");
   else if (p.count < minimumUsChannels(p)) out.push(`The US rule asks for at least ${minimumUsChannels(p)} hopping channels at this bandwidth.`);
+  if (minSpacingHz(p) < 25000) out.push("Hopping channels must be at least 25 kHz apart.");
+  else if (p.spacingSeed === 0 && spacingHz(p) < realWidthHz(p)) out.push("These channels are closer together than the signal's real width.");
   const fit = maxBytesInSlot(p);
   if (fit === 0) out.push("Every packet stays on one channel longer than 0.4 s.");
   else if (fit < MAX_FRAME) out.push(`Packets over ${fit} bytes stay on one channel longer than 0.4 s.`);
