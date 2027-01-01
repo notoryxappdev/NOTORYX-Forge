@@ -215,6 +215,8 @@ pub struct McWriteResult {
     pub after: Option<McState>,
     /// Radio settings only take effect after a restart.
     pub restarted: bool,
+    /// Settings the radio is using but said it couldn't save, so a restart undoes them.
+    pub unsaved: Vec<String>,
 }
 
 /// What came back from a command the user typed.
@@ -328,6 +330,32 @@ pub fn reply_value(reply: &str) -> Option<String> {
 pub fn reply_ok(reply: &str) -> bool {
     let r = reply.trim().to_ascii_lowercase();
     !(r.is_empty() || r.contains("error") || r.starts_with("err ") || r.contains("unknown") || r.contains("invalid") || r.contains("must be") || r.starts_with("??"))
+}
+
+/// Whether the radio took a setting but couldn't save it, as in
+/// "OK - FHSS auto, but not saved". Reading it back can't show this.
+fn reply_unsaved(reply: &str) -> bool {
+    reply.to_ascii_lowercase().contains("not saved")
+}
+
+/// A write that stopped early, naming what the radio had already taken but
+/// couldn't save. The app reads the names in the brackets when it restores a backup.
+fn with_unsaved(e: anyhow::Error, unsaved: &[String]) -> anyhow::Error {
+    if unsaved.is_empty() {
+        return e;
+    }
+    anyhow!("{e}. The radio also couldn't save an earlier change, so a restart will undo it (not saved: {})", unsaved.join(", "))
+}
+
+/// The activity log's line about reading a write back.
+fn verify_line(changes: usize, mismatches: usize, unsaved: usize, mesh: &str) -> String {
+    if mismatches > 0 {
+        format!("{mismatches} change(s) didn't stick")
+    } else if unsaved > 0 {
+        format!("The radio is using all {changes} changes but couldn't save {unsaved} of them, so a restart will undo that")
+    } else {
+        format!("Read back {changes} of {changes} changes{mesh} — matches")
+    }
 }
 
 /// Whether `p` is a frequency hopping plan: `count,low,high,bw,sf,cr` with
@@ -829,15 +857,18 @@ impl McSession {
         Ok(())
     }
 
-    /// Write settings and the admin password with `set` commands. Returns how many were written.
-    fn write_cli_settings(&mut self, before: &McState, plan: &McPlan, log: Log) -> Result<usize> {
+    /// Write settings and the admin password with `set` commands. Returns how many
+    /// were written, and adds the ones the radio couldn't save to `unsaved`.
+    fn write_cli_settings(&mut self, before: &McState, plan: &McPlan, unsaved: &mut Vec<String>, log: Log) -> Result<usize> {
         let mut written = 0;
         // The radio refuses new radio settings while it is hopping, so hopping
         // is turned off before the other settings and turned on after them.
         let fhss = plan.settings.get("fhss").filter(|v| !before.settings.get("fhss").is_some_and(|b| same_value(b, v)));
         let fhss_off = fhss.is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
         if fhss_off {
-            self.set_fhss("off", log)?;
+            if !self.set_fhss("off", log)? {
+                unsaved.push("fhss".to_string());
+            }
             written += 1;
         }
         for (k, v) in &plan.settings {
@@ -848,11 +879,16 @@ impl McSession {
             if !reply_ok(&r) {
                 bail!("The radio refused {k}: {}", r.trim());
             }
+            if reply_unsaved(&r) {
+                unsaved.push(k.clone());
+            }
             log("write", &format!("Set {k}"));
             written += 1;
         }
         if let Some(v) = fhss.filter(|_| !fhss_off) {
-            self.set_fhss(v, log)?;
+            if !self.set_fhss(v, log)? {
+                unsaved.push("fhss".to_string());
+            }
             written += 1;
         }
         if let Some(pw) = &plan.admin_password {
@@ -868,17 +904,20 @@ impl McSession {
 
     /// Turn frequency hopping off, or save a plan and start hopping. A new
     /// plan always starts in automatic mode; "follow" and "leader" are a
-    /// second command that keeps the plan just saved.
-    fn set_fhss(&mut self, value: &str, log: Log) -> Result<()> {
+    /// second command that keeps the plan just saved. Returns whether the
+    /// radio saved it: each command saves everything, so the last one counts.
+    fn set_fhss(&mut self, value: &str, log: Log) -> Result<bool> {
         let (plan, mode) = fhss_parts(value).ok_or_else(|| anyhow!("That isn't a frequency hopping plan"))?;
+        let mut saved = true;
         for arg in [Some(plan), mode].into_iter().flatten() {
             let r = self.cli(&format!("set fhss {arg}"))?;
             if !r.trim().starts_with("OK") {
                 bail!("The radio refused frequency hopping: {}", r.trim());
             }
+            saved = !reply_unsaved(&r);
         }
         log("write", if plan == "off" { "Turned frequency hopping off" } else { "Set the frequency hopping plan" });
-        Ok(())
+        Ok(saved)
     }
 
     /// The hopping key's state: "off", its check code, or None on firmware without one.
@@ -901,7 +940,7 @@ impl McSession {
         if !r.starts_with("OK") {
             bail!("The radio refused the hopping key");
         }
-        if r.contains("not saved") {
+        if reply_unsaved(r) {
             bail!("The radio is using the hopping key but couldn't save it, so it will be gone after a restart");
         }
         let want = if key == "off" { Some("off".to_string()) } else { r.split("check=").nth(1).and_then(|c| c.split_whitespace().next()).map(str::to_string) };
@@ -1096,25 +1135,19 @@ impl McSession {
         let before = self.remotes.get(&public_key.to_ascii_lowercase()).cloned().ok_or_else(|| anyhow!("Read that radio over the mesh first"))?;
         let changes = plan_changes(&before, plan);
         if changes.is_empty() {
-            return Ok(McWriteResult { written: 0, verified: true, mismatches: vec![], after: Some(before), restarted: false });
+            return Ok(McWriteResult { written: 0, verified: true, mismatches: vec![], after: Some(before), restarted: false, unsaved: vec![] });
         }
         check_plan(plan, false)?;
         check_mesh_plan(&before, plan)?;
-        let written = self.over_mesh(public_key, |s| s.write_cli_settings(&before, plan, log));
+        let mut unsaved = Vec::new();
+        let written = self.over_mesh(public_key, |s| s.write_cli_settings(&before, plan, &mut unsaved, log));
         self.log_other_messages(log);
-        let written = written?;
+        let written = written.map_err(|e| with_unsaved(e, &unsaved))?;
         let after = self.remote_read(public_key, log)?;
         let mismatches = verify(plan, &after);
-        log(
-            "verify",
-            &if mismatches.is_empty() {
-                format!("Read back {} of {} changes over the mesh — matches", changes.len(), changes.len())
-            } else {
-                format!("{} change(s) didn't stick", mismatches.len())
-            },
-        );
-        let verified = mismatches.is_empty();
-        Ok(McWriteResult { written, verified, mismatches, after: Some(after), restarted: false })
+        log("verify", &verify_line(changes.len(), mismatches.len(), unsaved.len(), " over the mesh"));
+        let verified = mismatches.is_empty() && unsaved.is_empty();
+        Ok(McWriteResult { written, verified, mismatches, after: Some(after), restarted: false, unsaved })
     }
 
     pub fn changes(&self, plan: &McPlan) -> Result<Vec<McChange>> {
@@ -1212,14 +1245,20 @@ impl McSession {
     }
 
     pub fn write(&mut self, plan: &McPlan, log: Log) -> Result<McWriteResult> {
+        let mut unsaved = Vec::new();
+        let r = self.write_and_check(plan, &mut unsaved, log).map_err(|e| with_unsaved(e, &unsaved))?;
+        Ok(McWriteResult { unsaved, ..r })
+    }
+
+    fn write_and_check(&mut self, plan: &McPlan, unsaved: &mut Vec<String>, log: Log) -> Result<McWriteResult> {
         let before = self.state.clone().ok_or_else(|| anyhow!("Read the radio first"))?;
         let changes = plan_changes(&before, plan);
         if changes.is_empty() {
-            return Ok(McWriteResult { written: 0, verified: true, mismatches: vec![], after: Some(before), restarted: false });
+            return Ok(McWriteResult { written: 0, verified: true, mismatches: vec![], after: Some(before), restarted: false, unsaved: vec![] });
         }
         let companion = before.kind == "companion";
         check_plan(plan, companion)?;
-        let mut written = self.write_cli_settings(&before, plan, log)?;
+        let mut written = self.write_cli_settings(&before, plan, unsaved, log)?;
         if companion {
             for c in &plan.channels {
                 if before.channels.iter().any(|b| b == c) {
@@ -1266,24 +1305,18 @@ impl McSession {
         // Read back before any restart: the radio reports its saved settings.
         let after = self.read(log)?;
         let mismatches = verify(plan, &after);
-        log(
-            "verify",
-            &if mismatches.is_empty() {
-                format!("Read back {} of {} changes — matches", changes.len(), changes.len())
-            } else {
-                format!("{} change(s) didn't stick", mismatches.len())
-            },
-        );
-        // Radio settings (frequency, bandwidth, spreading factor, coding rate) apply after a restart.
+        let verified = mismatches.is_empty() && unsaved.is_empty();
+        log("verify", &verify_line(changes.len(), mismatches.len(), unsaved.len(), ""));
+        // Radio settings (frequency, bandwidth, spreading factor, coding rate) apply after a
+        // restart, which would also undo anything the radio couldn't save.
         let restart = plan.settings.get("radio").is_some_and(|r| !before.settings.get("radio").is_some_and(|b| same_value(b, r)));
-        if restart && mismatches.is_empty() {
+        if restart && verified {
             // Give the radio a moment to finish saving to flash before it restarts.
             std::thread::sleep(Duration::from_millis(1500));
             log("write", "Restarting the radio so the new radio settings take effect");
             self.restart(companion);
         }
-        let verified = mismatches.is_empty();
-        Ok(McWriteResult { written, verified, mismatches, after: Some(after), restarted: restart && verified })
+        Ok(McWriteResult { written, verified, mismatches, after: Some(after), restarted: restart && verified, unsaved: vec![] })
     }
 }
 
@@ -1587,11 +1620,11 @@ mod tests {
                                 "Err - unsupported radio plan".into()
                             } else if mode == "off" {
                                 prefs.insert("fhss".into(), format!("{plan} off"));
-                                "OK - FHSS off".into()
+                                format!("OK - FHSS off{}", if prefs.contains_key("disk.full") { ", but not saved" } else { "" })
                             } else {
                                 let lock = if mode == "leader" { "leader" } else { "search" };
                                 prefs.insert("fhss".into(), format!("{plan} {mode} {lock} slot=0 hz=902260000 radio2=off"));
-                                format!("OK - FHSS {mode}, radio2 suspended")
+                                format!("OK - FHSS {mode}{}", if prefs.contains_key("disk.full") { ", but not saved" } else { "" })
                             }
                         } else {
                             prefs.insert(k.into(), v.into());
@@ -1697,6 +1730,51 @@ mod tests {
         assert_eq!(r.written, 2);
         assert!(prefs.lock().unwrap()["fhss"].starts_with(&format!("{plan50} leader leader ")));
         assert_eq!(prefs.lock().unwrap()["radio"], "915.000,125,7,5");
+    }
+
+    #[test]
+    fn says_when_the_radio_could_not_save_hopping() {
+        let (addr, prefs) = fake_repeater();
+        let plan50 = "50,1,902.000,928.000,125.000,7,5";
+        prefs.lock().unwrap().insert("fhss".into(), "64,1,902.000,928.000,125.000,7,5 off".into());
+        prefs.lock().unwrap().insert("disk.full".into(), "yes".into());
+        let mut s = McSession::new(Target::Tcp { host: addr.ip().to_string(), port: Some(addr.port()) });
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let l2 = logged.clone();
+        let log: Log = &move |a: &str, b: &str| l2.lock().unwrap().push_str(&format!("{a} {b}\n"));
+        s.read(log).unwrap();
+
+        // The radio uses the plan, so it reads back fine, but it isn't done. The
+        // restart for the radio settings is held back: it would undo the plan.
+        let mut plan = McPlan::default();
+        plan.settings.insert("fhss".into(), format!("{plan50} leader"));
+        plan.settings.insert("radio".into(), "915.000,125,7,5".into());
+        let r = s.write(&plan, log).unwrap();
+        assert!(r.mismatches.is_empty(), "{:?}", r.mismatches);
+        assert_eq!(r.unsaved, ["fhss"]);
+        assert!(!r.verified && !r.restarted);
+        assert!(logged.lock().unwrap().contains("couldn't save 1 of them"));
+        assert!(!logged.lock().unwrap().contains("matches"));
+
+        // Turning it off can fail to save too: it would hop again after a restart.
+        let mut off = McPlan::default();
+        off.settings.insert("fhss".into(), "off".into());
+        let r = s.write(&off, log).unwrap();
+        assert_eq!((r.verified, r.unsaved), (false, vec!["fhss".to_string()]));
+
+        // A later refusal must not hide that turning it off wasn't saved.
+        prefs.lock().unwrap().insert("fhss".into(), format!("{plan50} auto locked slot=3 hz=912140000 radio2=off"));
+        s.read(log).unwrap();
+        off.settings.insert("tx".into(), "30".into());
+        let e = s.write(&off, log).unwrap_err().to_string();
+        assert!(e.contains("refused tx") && e.contains("(not saved: fhss)"), "{e}");
+        s.read(log).unwrap();
+
+        // Once the radio can save again, the same change is verified.
+        prefs.lock().unwrap().remove("disk.full");
+        plan.settings.remove("radio");
+        let r = s.write(&plan, log).unwrap();
+        assert!(r.verified && r.unsaved.is_empty());
     }
 
     #[test]

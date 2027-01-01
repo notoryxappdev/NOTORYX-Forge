@@ -41,7 +41,7 @@ export interface McPlan {
 /** A repeater or room server the companion radio knows, to program over the mesh. */
 export interface McContact { public_key: string; name: string; kind: string; hops?: number | null; last_advert: number }
 
-export interface McWriteResult { written: number; verified: boolean; mismatches: Change[]; after?: McState | null; restarted: boolean }
+export interface McWriteResult { written: number; verified: boolean; mismatches: Change[]; after?: McState | null; restarted: boolean; /** Settings the radio is using but couldn't save: a restart undoes them. */ unsaved?: string[] }
 
 /** What you edit: every value as the radio reports it, plus write-only extras. */
 export interface McDraft {
@@ -148,6 +148,13 @@ export function draftOfMc(st: McState): McDraft {
 
 /** The readable name a change list shows for a setting. */
 export const labelOf = (k: string) => (k === "radio" ? "Radio settings" : k === "fhss" ? "Frequency hopping" : FIELDS.find((f) => f.key === k)?.label ?? k);
+
+/** What to tell people about settings the radio took but couldn't save. Empty when all were saved. */
+export const unsavedNote = (r: Pick<McWriteResult, "unsaved">) => (r.unsaved?.length
+  ? `The radio is using this but couldn't save it, so a restart will undo it: ${r.unsaved.map(labelOf).join(", ")}. Its storage may be full.` : "");
+
+/** The settings a write that stopped early says the radio couldn't save. */
+export const unsavedIn = (error: unknown) => /\(not saved: ([^)]+)\)/.exec(String(error))?.[1].split(", ") ?? [];
 
 const usedChannel = (c: McChannel) => c.name.trim() !== "" || c.secret !== EMPTY_KEY;
 

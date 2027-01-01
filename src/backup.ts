@@ -3,7 +3,7 @@
 // radio goes through `RadioIo`, so it's tested against pretend radios in
 // guidedFlash.test.ts.
 import { changes as mtDiff, clone, isSecretPath, planFor } from "./model";
-import { draftOfMc, labelOf, mcChanges, planForMc, type McDraft, type McPlan, type McState, type McWriteResult } from "./mc";
+import { draftOfMc, labelOf, mcChanges, planForMc, unsavedIn, type McDraft, type McPlan, type McState, type McWriteResult } from "./mc";
 import type { KeyLink } from "./keyGuard";
 import { isSealed, seal, unseal } from "./share";
 import type { Change, Json, Obj, Plan, RadioState, WriteResult } from "./types";
@@ -191,6 +191,7 @@ function over(base: Obj, top: Obj): Obj {
 const blank = (v: Json | undefined): boolean => v == null || v === false || v === 0 || v === "" || v === "0" || (Array.isArray(v) ? !v.length : isObj(v) && Object.values(v).every(blank));
 /** Sections Forge never writes. */
 const NEVER = ["sessionkey", "device_ui"];
+const NOT_SAVED = "The radio is using it but couldn't save it, so a restart will undo it.";
 const NO_SUCH = "This firmware doesn't have it.";
 
 /** What a Meshtastic radio should look like after a restore, and what has nowhere to go. */
@@ -312,14 +313,16 @@ async function restoreMc(io: RadioIo, id: string, b: RadioBackup, link: KeyLink,
   if (was.kind === "companion") { want.lat = was.lat ?? want.lat; want.lon = was.lon ?? want.lon; want.ble_pin = was.ble_pin ?? want.ble_pin; }
 
   const todo = mcChanges(st, want);
+  let unsaved: string[] = [];
   if (todo.length) {
-    try { await io.mcWrite(id, planForMc(st, want)); }
-    catch {
+    try { unsaved = (await io.mcWrite(id, planForMc(st, want))).unsaved ?? []; }
+    catch (e) {
+      unsaved = unsavedIn(e);
       // One refused value stops a whole write. Send the rest one at a time, so only that value is lost.
       st = await settled(io, () => io.mcRead(id));
       for (const p of singles(planForMc(st, want))) {
         let restarted = true;
-        try { restarted = (await io.mcWrite(id, p)).restarted; } catch { /* listed below as not restored */ }
+        try { const r = await io.mcWrite(id, p); restarted = r.restarted; unsaved.push(...(r.unsaved ?? [])); } catch (e) { unsaved.push(...unsavedIn(e)); /* listed below as not restored */ }
         // Also stops here, with a plain error, if the radio has gone.
         if (restarted) await settled(io, () => io.mcRead(id));
       }
@@ -329,12 +332,13 @@ async function restoreMc(io: RadioIo, id: string, b: RadioBackup, link: KeyLink,
   const end = await settled(io, () => io.mcRead(id));
   const left = mcChanges(end, want);
   const leftPaths = new Set(left.map((c) => c.path));
+  const lost = [...new Set(unsaved.map(labelOf))].filter((p) => !leftPaths.has(p));
   if (identity !== "not-held" && identity !== "failed" && end.public_key.toLowerCase() !== b.identity.public_key.toLowerCase()) { identity = "failed"; identityWhy = "The radio reports a different key than the backup."; }
   const area = (p: string) => p.replace(/^channel (\d+).*$/, "Channel $1").replace(/^./, (c) => c.toUpperCase());
   return {
     identity, ...(identityWhy && (identity === "not-held" || identity === "failed") ? { identityWhy } : {}),
-    restored: [...new Set(todo.filter((c) => !leftPaths.has(c.path)).map((c) => area(c.path)))],
-    notRestored: [...homeless, ...left.map((c) => ({ what: area(c.path), why: kept(c) }))],
+    restored: [...new Set(todo.filter((c) => !leftPaths.has(c.path) && !lost.includes(c.path)).map((c) => area(c.path)))],
+    notRestored: [...homeless, ...left.map((c) => ({ what: area(c.path), why: kept(c) })), ...lost.map((p) => ({ what: area(p), why: NOT_SAVED }))],
     state: end,
   };
 }

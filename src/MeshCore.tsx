@@ -15,7 +15,7 @@ import { rememberPortName } from "./Views";
 import { kitCantHop, kitWriteOrder,
   BANDWIDTHS, EMPTY_KEY, LIMITS, PRESETS, PUBLIC_KEY, checkMc, checkMcKit, draftOfMc, fieldsFor, joinRadio, labelOf, mcChanges, mcKitDraft,
   mcMemberName, newMcKey, newMcKit, parseMcKit, planForMc, sameValue, splitRadio,
-  type McContact, type McDraft, type McField, type McKit, type McState, type McWriteResult,
+  unsavedNote, type McContact, type McDraft, type McField, type McKit, type McState, type McWriteResult,
 } from "./mc";
 import { bytes } from "./model";
 import type { Change, Target } from "./types";
@@ -504,20 +504,21 @@ export function McReview({ mc, onClose }: { mc: MeshCoreApi; onClose: () => void
   return (
     <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="mcrv-h" onKeyDown={(e) => e.key === "Escape" && !writing && onClose()}>
       <div className="modal">
-        <h2 id="mcrv-h">{result ? (result.verified ? "Done. The radio matches." : "Written, but not everything stuck") : `Write to ${r.read.settings.name || r.read.node_id}?`}</h2>
+        <h2 id="mcrv-h">{result ? (result.verified ? "Done. The radio matches." : result.mismatches.length ? "Written, but not everything stuck" : "Written, but not saved") : `Write to ${r.read.settings.name || r.read.node_id}?`}</h2>
         <p className="sub" style={{ margin: "0 0 10px" }}>
-          {result ? (result.verified ? `A snapshot of the new settings is saved.${result.restarted ? " The radio restarted to use its new radio settings; open it again to keep working with it." : ""}` : "The radio reported different values for these fields.")
+          {result ? (result.verified ? `A snapshot of the new settings is saved.${result.restarted ? " The radio restarted to use its new radio settings; open it again to keep working with it." : ""}` : result.mismatches.length ? "The radio reported different values for these fields." : unsavedNote(result))
             : r.read.via
               ? `Each change goes over the mesh through ${r.read.via}, then the radio is read back over the mesh and compared. Nothing is written until you press Write.`
               : "Each change is sent, then the radio is read back and compared. Nothing is written until you press Write."}
         </p>
         {!result && <ChangeList changes={changes} />}
-        {result && !result.verified && <ChangeList changes={result.mismatches} label="Radio reports" />}
+        {result && result.mismatches.length > 0 && unsavedNote(result) && <div className="errbox" style={{ marginBottom: 10 }}>{unsavedNote(result)}</div>}
+        {result && result.mismatches.length > 0 && <ChangeList changes={result.mismatches} label="Radio reports" />}
         {result && (
           <div className="res">
             <div><span className="lbl">Sent</span><b>{result.written}</b></div>
             <div><span className="lbl">Read back</span><b>{changes.length - result.mismatches.length} of {changes.length}</b></div>
-            <div className={result.verified ? "good" : "poor"}><span className="lbl">Result</span><b>{result.verified ? "Matches" : "Check"}</b></div>
+            <div className={result.verified ? "good" : "poor"}><span className="lbl">Result</span><b>{result.verified ? "Matches" : result.mismatches.length ? "Check" : "Not saved"}</b></div>
           </div>
         )}
         {error && <div className="errbox" style={{ marginTop: 10 }}>{error}</div>}
@@ -576,7 +577,7 @@ export function McTeam({ mc, skipPorts }: { mc: MeshCoreApi; skipPorts: string[]
       try {
         const res = await api.mcWrite(p.m.id, planForMc(p.m.read, p.d));
         if (res.after) mc.written(p.m.id, res.after);
-        setStatus((s) => ({ ...s, [p.m.id]: res.verified ? { state: "done", msg: res.restarted ? "Written and checked; restarting" : "Written and checked" } : { state: "failed", msg: `${res.mismatches.length} value(s) didn't stick` } }));
+        setStatus((s) => ({ ...s, [p.m.id]: res.verified ? { state: "done", msg: res.restarted ? "Written and checked; restarting" : "Written and checked" } : { state: "failed", msg: [res.mismatches.length ? `${res.mismatches.length} value(s) didn't stick.` : "", unsavedNote(res)].filter(Boolean).join(" ") } }));
       } catch (e) { setStatus((s) => ({ ...s, [p.m.id]: { state: "failed", msg: String(e) } })); }
     }
   };
