@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_KEY, PRESETS, PUBLIC_KEY, checkMc, checkMcKit, draftOfMc, kitCantHop, kitWriteOrder, mcChanges, mcKitDraft, newMcKit, parseMcKit, planForMc, sameValue, splitRadio, type McState } from "./mc";
+import { EMPTY_KEY, PRESETS, PUBLIC_KEY, checkMc, checkMcKit, draftOfMc, kitCantHop, kitWriteOrder, mcChanges, mcKitDraft, newMcKit, parseMcKit, planForMc, sameValue, splitRadio, unsavedNote, type McState } from "./mc";
 
 const companion = (): McState => ({
   kind: "companion", read_at: "", node_id: "d00dfeed", public_key: "d00dfeedaa", firmware: "v1.18.0", build_date: "", board: "Heltec V3", protocol: 14,
@@ -9,6 +9,12 @@ const companion = (): McState => ({
 });
 
 describe("MeshCore", () => {
+  it("names the settings a radio couldn't save", () => {
+    expect(unsavedNote({})).toBe("");
+    expect(unsavedNote({ unsaved: [] })).toBe("");
+    expect(unsavedNote({ unsaved: ["fhss"] })).toMatch(/couldn't save it.*restart.*Frequency hopping/);
+  });
+
   it("won't send radio or path hash changes to a radio reached over the mesh", () => {
     const st: McState = { ...companion(), kind: "repeater", channels: [], via: "d00dfeed" };
     const d = draftOfMc(st);

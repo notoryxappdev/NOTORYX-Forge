@@ -59,7 +59,7 @@ class Pretend implements FlashIo {
   files = new Map<string, string>();
   agreed: boolean[] = [];
   calls: string[] = []; fail: Record<string, string> = {};
-  refuses: string[] = []; installs = ""; drives: { path: string; name: string }[] = [];
+  refuses: string[] = []; cantSave: string[] = []; installs = ""; drives: { path: string; name: string }[] = [];
   constructor(r: { mt?: RadioState; mc?: McState }) { Object.assign(this, r); }
 
   private async hit(name: string) {
@@ -94,17 +94,19 @@ class Pretend implements FlashIo {
   async mcWrite(_id: string, p: McPlan) {
     await this.hit("mcWrite"); this.need();
     const st = this.mc!;
+    const unsaved: string[] = [];
     for (const [k, v] of Object.entries(p.settings)) {
       if (["role", "public.key"].includes(k)) throw `${k} can't be changed`;
-      if (this.refuses.includes(k)) throw `The radio refused ${k}`;
+      if (this.refuses.includes(k)) throw `The radio refused ${k}${unsaved.length ? ` (not saved: ${unsaved.join(", ")})` : ""}`;
       st.settings[k] = v;
+      if (this.cantSave.includes(k)) unsaved.push(k);
     }
     for (const c of p.channels) st.channels[st.channels.findIndex((x) => x.index === c.index)] = { ...c };
     if (p.lat != null) { st.lat = p.lat; st.lon = p.lon; }
     if (p.ble_pin != null) st.ble_pin = p.ble_pin;
-    const restarted = "radio" in p.settings;
+    const restarted = "radio" in p.settings && !unsaved.length;
     if (restarted) this.back = 2;
-    return { written: 1, verified: true, mismatches: [], after: clone(st), restarted };
+    return { written: 1, verified: !unsaved.length, mismatches: [], after: clone(st), restarted, unsaved };
   }
   private identity(k: string) { this.prv = k; this.mc!.public_key = pub(k); this.mc!.node_id = pub(k).slice(0, 8); this.mc!.settings["public.key"] = pub(k); }
   async mcExportKey(_id: string, ok: boolean) { this.agreed.push(ok); await this.hit("mcExportKey"); return this.givesKey ? this.prv : null; }
@@ -295,6 +297,17 @@ describe("guided flash, MeshCore", () => {
     const rep = await run(r, job("meshcore", "full"), go);
     expect(rep.notRestored.map((x) => x.what)).toEqual(["old.only", "Transmit power"]);
     expect(r.mc!.settings).toMatchObject({ name: "Ridge", radio: "869.618,62.5,8,8", "guest.password": "visitor", tx: "22" });
+  });
+
+  it("doesn't call a value restored when the radio couldn't save it", async () => {
+    for (const refuses of [[], ["guest.password"]]) {   // in one write, and one value at a time
+      const r = new Pretend({ mc: mcRadio("repeater") });
+      r.cantSave = ["tx"]; r.refuses = refuses;
+      const rep = await run(r, job("meshcore", "full"), go);
+      expect(rep.notRestored).toContainEqual({ what: "Transmit power", why: expect.stringMatching(/couldn't save/) });
+      expect(rep.restored).not.toContain("Transmit power");
+      expect(rep.restored).toContain("Name");
+    }
   });
 
   it("still restores the settings when the firmware won't take the identity", async () => {
